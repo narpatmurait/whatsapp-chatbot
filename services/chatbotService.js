@@ -88,16 +88,15 @@ const ChatbotService = {
       customer ? customer.id : null
     );
 
-    if (customer) {
-      await CustomerModel.touchLastChat(customer.id);
-    }
-
-    await ConversationModel.addMessage({
-      conversation_id: conversation.id,
-      sender: 'customer',
-      message_text: trimmed,
-      delivery_status: 'read'
-    });
+    await Promise.all([
+      customer ? CustomerModel.touchLastChat(customer.id) : Promise.resolve(),
+      ConversationModel.addMessage({
+        conversation_id: conversation.id,
+        sender: 'customer',
+        message_text: trimmed,
+        delivery_status: 'read'
+      })
+    ]);
 
     if (!authCheck.authenticated) {
       const reply = authCheck.message;

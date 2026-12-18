@@ -8,13 +8,14 @@ const NotificationService = require('./notificationService');
 
 const AuthService = {
   async verifyCustomerByMobile(mobileNumber) {
-    const settings = await SettingsModel.getAll().catch(() => ({
-      wa_mobile_verify: true,
-      wa_require_otp: env.auth.requireOtp,
-      wa_active_only: true
-    }));
-
-    const customer = await CustomerModel.findByMobile(mobileNumber);
+    const [settings, customer] = await Promise.all([
+      SettingsModel.getAll().catch(() => ({
+        wa_mobile_verify: true,
+        wa_require_otp: env.auth.requireOtp,
+        wa_active_only: true
+      })),
+      CustomerModel.findByMobile(mobileNumber)
+    ]);
 
     if (!customer) {
       await AuthLogModel.create({
