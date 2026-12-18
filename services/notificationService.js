@@ -1,6 +1,7 @@
 const CustomerModel = require('../models/customerModel');
 const DocumentModel = require('../models/documentModel');
 const NotificationModel = require('../models/notificationModel');
+const EmailService = require('./emailService');
 const WhatsAppService = require('./whatsappService');
 
 const NotificationService = {
@@ -18,10 +19,13 @@ const NotificationService = {
   async notifyCustomer({ customerId, mobileNumber = null, eventType, title, message }) {
     let deliveryStatus = 'sent';
     let targetMobile = mobileNumber;
+    let customerRecord = null;
 
-    if (!targetMobile && customerId) {
-      const cust = await CustomerModel.findById(customerId);
-      targetMobile = cust?.mobile_number || null;
+    if (customerId) {
+      customerRecord = await CustomerModel.findById(customerId);
+      if (!targetMobile) {
+        targetMobile = customerRecord?.mobile_number || null;
+      }
     }
 
     if (targetMobile) {
@@ -31,6 +35,17 @@ const NotificationService = {
       } catch (_err) {
         deliveryStatus = 'failed';
       }
+    }
+
+    if (customerRecord?.email && EmailService.isConfigured()) {
+      EmailService.sendCustomerAlertEmail({
+        to: customerRecord.email,
+        customerName: customerRecord.name,
+        title,
+        message
+      }).catch((mailErr) => {
+        console.error('[EmailService] Failed customer alert email:', mailErr.message);
+      });
     }
 
     return NotificationModel.create({

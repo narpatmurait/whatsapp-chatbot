@@ -77,5 +77,17 @@ module.exports = {
     serviceAccountJson: process.env.GOOGLE_SERVICE_ACCOUNT_JSON || '',
     apiKey: process.env.GOOGLE_API_KEY || '',
     rootFolderId: process.env.GOOGLE_DRIVE_ROOT_FOLDER_ID || ''
+  },
+  email: {
+    host: process.env.SMTP_HOST || 'smtp.gmail.com',
+    port: Number(process.env.SMTP_PORT) || 587,
+    secure: String(process.env.SMTP_SECURE || '').toLowerCase() === 'true',
+    user: String(process.env.SMTP_USER || '').trim(),
+    pass: String(process.env.SMTP_PASS || '').replace(/\s+/g, ''),
+    from: String(process.env.SMTP_FROM || process.env.SMTP_USER || '').trim(),
+    enabled: Boolean(
+      String(process.env.SMTP_USER || '').trim() &&
+        String(process.env.SMTP_PASS || '').replace(/\s+/g, '')
+    )
   }
 };

@@ -2,6 +2,7 @@ const AuthLogModel = require('../models/authLogModel');
 const PasswordResetModel = require('../models/passwordResetModel');
 const SettingsModel = require('../models/settingsModel');
 const UserModel = require('../models/userModel');
+const EmailService = require('../services/emailService');
 const {
   generateResetCode,
   getPermissionsForRole,
@@ -263,6 +264,21 @@ const AuthController = {
         expiryMinutes: 15
       });
 
+      let emailSent = false;
+      if (EmailService.isConfigured()) {
+        try {
+          const mailRes = await EmailService.sendPasswordResetCode({
+            to: user.email,
+            fullName: user.full_name,
+            resetCode,
+            expiryMinutes: 15
+          });
+          emailSent = Boolean(mailRes?.sent);
+        } catch (mailErr) {
+          console.error('[EmailService] Failed to send reset code:', mailErr.message);
+        }
+      }
+
       await AuthLogModel.create({
         actor_type: 'admin',
         actor_identifier: user.email,
@@ -270,7 +286,9 @@ const AuthController = {
         action: 'PASSWORD_RESET_REQUEST',
         status: 'success',
         ip_address: getClientIp(req),
-        details: 'Password reset code generated (15 min expiry)'
+        details: emailSent
+          ? 'Password reset code generated and emailed (15 min expiry)'
+          : 'Password reset code generated (15 min expiry; SMTP not configured or delivery failed)'
       }).catch(() => {});
 
       return res.json({
