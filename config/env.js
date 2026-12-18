@@ -23,24 +23,26 @@ const corsOrigins = String(
   .map((o) => o.trim())
   .filter(Boolean);
 
+const configErrors = [];
 if (nodeEnv === 'production') {
   if (!process.env.JWT_SECRET || jwtSecret.length < 32 || jwtSecret.startsWith('demo_') || jwtSecret.startsWith('CHANGE_ME')) {
-    throw new Error('FATAL: JWT_SECRET must be set to a strong random value (at least 32 characters) in production.');
+    configErrors.push('JWT_SECRET must be set to a strong 32+ char secret in production.');
   }
   if (!process.env.WHATSAPP_VERIFY_TOKEN || whatsappVerifyToken === 'demo_verify_token' || whatsappVerifyToken.startsWith('CHANGE_ME')) {
-    throw new Error('FATAL: WHATSAPP_VERIFY_TOKEN must be explicitly configured in production.');
+    configErrors.push('WHATSAPP_VERIFY_TOKEN must be explicitly configured in production.');
   }
   if (whatsappMode === 'live' && !whatsappAppSecret) {
-    throw new Error('FATAL: WHATSAPP_APP_SECRET must be set when WHATSAPP_MODE=live to verify Meta webhook signatures.');
+    configErrors.push('WHATSAPP_APP_SECRET must be set when WHATSAPP_MODE=live.');
   }
   if (!corsOrigins.length) {
-    throw new Error('FATAL: CORS_ORIGIN must list allowed frontend origin(s) in production.');
+    configErrors.push('CORS_ORIGIN must list allowed frontend origin(s) in production.');
   }
 }
 
 module.exports = {
   port: Number(process.env.PORT) || 5000,
   nodeEnv,
+  configErrors,
   baseUrl: process.env.BASE_URL || 'http://localhost:5000',
   corsOrigins,
   db: {

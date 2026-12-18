@@ -59,7 +59,8 @@ if (env.db.isPostgres) {
   const pool = new Pool({
     connectionString: env.db.url,
     ssl: { rejectUnauthorized: false },
-    max: 10
+    max: process.env.VERCEL ? 3 : 10,
+    idleTimeoutMillis: 10000
   });
 
   module.exports = {

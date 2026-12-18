@@ -1,6 +1,36 @@
 const fs = require('fs');
 const path = require('path');
-const { PDFParse } = require('pdf-parse');
+const zlib = require('zlib');
+
+function extractTextFallbackFromBuffer(buffer) {
+  const raw = buffer.toString('latin1');
+  const chunks = [];
+
+  // Extract uncompressed PDF text operators: (...) Tj
+  const directMatches = raw.match(/\(([^()\\]*(?:\\.[^()\\]*)*)\)\s*Tj/g) || [];
+  for (const m of directMatches) {
+    const inner = m.replace(/^\(/, '').replace(/\)\s*Tj$/, '');
+    chunks.push(inner.replace(/\\([()\\])/g, '$1'));
+  }
+
+  // Extract FlateDecode streams if present
+  const streamRegex = /stream\r?\n([\s\S]*?)\r?\nendstream/g;
+  let match;
+  while ((match = streamRegex.exec(raw)) !== null) {
+    try {
+      const compressed = Buffer.from(match[1], 'latin1');
+      const inflated = zlib.inflateSync(compressed).toString('latin1');
+      const ops = inflated.match(/\(([^()\\]*(?:\\.[^()\\]*)*)\)\s*Tj/g) || [];
+      for (const op of ops) {
+        chunks.push(op.replace(/^\(/, '').replace(/\)\s*Tj$/, '').replace(/\\([()\\])/g, '$1'));
+      }
+    } catch {
+      // Skip non-flate streams
+    }
+  }
+
+  return chunks.join(' ').replace(/\s+/g, ' ').trim();
+}
 
 const PdfExtractorService = {
   async extractFromFile(filePath) {
@@ -10,15 +40,24 @@ const PdfExtractorService = {
         return { success: false, text: '', status: 'Failed' };
       }
       const buffer = fs.readFileSync(absPath);
-      const parser = new PDFParse({ data: buffer });
-      const result = await parser.getText();
-      await parser.destroy().catch(() => {});
+      let extractedText = '';
 
-      const cleaned = String(result?.text || '')
-        .replace(/\s+/g, ' ')
-        .trim()
-        .slice(0, 60000);
+      // Lazy-load pdf-parse only during extraction so native/worker deps never break cold boot
+      try {
+        const { PDFParse } = require('pdf-parse');
+        const parser = new PDFParse({ data: buffer });
+        const result = await parser.getText();
+        await parser.destroy().catch(() => {});
+        extractedText = String(result?.text || '');
+      } catch {
+        extractedText = extractTextFallbackFromBuffer(buffer);
+      }
 
+      if (!extractedText.trim()) {
+        extractedText = extractTextFallbackFromBuffer(buffer);
+      }
+
+      const cleaned = extractedText.replace(/\s+/g, ' ').trim().slice(0, 60000);
       return {
         success: true,
         text: cleaned,

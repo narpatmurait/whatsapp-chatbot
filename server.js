@@ -87,14 +87,32 @@ app.use('/api', apiRateLimiter);
 app.get('/health', async (_req, res) => {
   try {
     await db.query('SELECT 1');
-    res.json({ success: true, status: 'ok', database: 'connected' });
+    res.json({
+      success: true,
+      status: 'ok',
+      database: env.db.client,
+      configReady: env.configErrors.length === 0,
+      ...(env.configErrors.length ? { configWarnings: env.configErrors } : {})
+    });
   } catch (err) {
     res.status(500).json({
       success: false,
       status: 'error',
-      database: env.nodeEnv === 'production' ? 'unavailable' : err.message
+      database: env.nodeEnv === 'production' ? 'unavailable' : err.message,
+      configReady: env.configErrors.length === 0,
+      ...(env.configErrors.length ? { configWarnings: env.configErrors } : {})
     });
   }
+});
+
+app.use('/api', (req, res, next) => {
+  if (env.nodeEnv === 'production' && env.configErrors.length > 0) {
+    return res.status(503).json({
+      success: false,
+      message: `Production environment configuration incomplete: ${env.configErrors.join(' ')}`
+    });
+  }
+  return next();
 });
 
 app.use('/api', apiRoutes);
