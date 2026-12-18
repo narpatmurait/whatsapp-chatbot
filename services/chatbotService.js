@@ -157,7 +157,7 @@ const ChatbotService = {
     }
 
     if (
-      (conversation.current_menu_state === 'MAIN_MENU' && lower === '6') ||
+      lower === '6' ||
       lower.includes('talk to executive') ||
       lower.includes('human') ||
       lower.includes('support')
@@ -223,43 +223,74 @@ const ChatbotService = {
       }
     }
 
-    if (conversation.current_menu_state === 'MAIN_MENU') {
-      if (lower === '1' || lower === '1. gst documents' || lower === 'gst documents' || lower === 'gst') {
-        await ConversationModel.updateState(conversation.id, { current_menu_state: 'GST_MENU' });
-        const reply = buildGstMenu();
-        await this.recordAndSendReply(conversation.id, mobileNumber, reply, {
-          intent: 'GST_MENU',
-          startTime
-        });
-        return { conversation_id: conversation.id, reply };
-      }
+    // Explicit named menu triggers work from any state (MAIN_MENU, HUMAN_HANDOFF, or switching submenus);
+    // bare numeric shortcuts ('1'..'5') work in MAIN_MENU or HUMAN_HANDOFF when not already inside a submenu.
+    const allowNumericMenu =
+      conversation.current_menu_state === 'MAIN_MENU' ||
+      conversation.current_menu_state === 'HUMAN_HANDOFF';
 
-      if (lower === '2' || lower === '2. audit documents' || lower === 'audit documents' || lower === 'audit') {
-        await ConversationModel.updateState(conversation.id, { current_menu_state: 'AUDIT_MENU' });
-        const reply = buildAuditMenu();
-        await this.recordAndSendReply(conversation.id, mobileNumber, reply, {
-          intent: 'AUDIT_MENU',
-          startTime
-        });
-        return { conversation_id: conversation.id, reply };
-      }
+    if (
+      (allowNumericMenu && lower === '1') ||
+      lower === '1. gst documents' ||
+      lower === 'gst documents' ||
+      lower === 'gst'
+    ) {
+      await ConversationModel.updateState(conversation.id, { current_menu_state: 'GST_MENU' });
+      const reply = buildGstMenu();
+      await this.recordAndSendReply(conversation.id, mobileNumber, reply, {
+        intent: 'GST_MENU',
+        startTime
+      });
+      return { conversation_id: conversation.id, reply };
+    }
 
-      if (lower === '3' || lower === 'income tax') {
-        return this.sendMatchingDocument(conversation, customer, {
-          category: 'Financial',
-          query: 'ITR',
-          label: 'Income Tax Return (ITR)',
-          startTime
-        });
-      }
+    if (
+      (allowNumericMenu && lower === '2') ||
+      lower === '2. audit documents' ||
+      lower === 'audit documents' ||
+      lower === 'audit'
+    ) {
+      await ConversationModel.updateState(conversation.id, { current_menu_state: 'AUDIT_MENU' });
+      const reply = buildAuditMenu();
+      await this.recordAndSendReply(conversation.id, mobileNumber, reply, {
+        intent: 'AUDIT_MENU',
+        startTime
+      });
+      return { conversation_id: conversation.id, reply };
+    }
 
-      if (lower === '4' || lower === 'company documents') {
-        return this.sendCategoryDocuments(conversation, customer, 'Others', startTime);
-      }
+    if (
+      (allowNumericMenu && lower === '3') ||
+      lower === '3. income tax' ||
+      lower === 'income tax'
+    ) {
+      await ConversationModel.updateState(conversation.id, { current_menu_state: 'MAIN_MENU' });
+      return this.sendMatchingDocument(conversation, customer, {
+        category: 'Financial',
+        query: 'ITR',
+        label: 'Income Tax Return (ITR)',
+        startTime
+      });
+    }
 
-      if (lower === '5' || lower === 'compliance documents') {
-        return this.sendCategoryDocuments(conversation, customer, 'Compliance', startTime);
-      }
+    if (
+      (allowNumericMenu && lower === '4') ||
+      lower === '4. company documents' ||
+      lower === 'company documents'
+    ) {
+      await ConversationModel.updateState(conversation.id, { current_menu_state: 'MAIN_MENU' });
+      return this.sendCategoryDocuments(conversation, customer, 'Others', startTime);
+    }
+
+    if (
+      (allowNumericMenu && lower === '5') ||
+      lower === '5. compliance' ||
+      lower === '5. compliance documents' ||
+      lower === 'compliance' ||
+      lower === 'compliance documents'
+    ) {
+      await ConversationModel.updateState(conversation.id, { current_menu_state: 'MAIN_MENU' });
+      return this.sendCategoryDocuments(conversation, customer, 'Compliance', startTime);
     }
 
     const aiResult = await AiSearchService.analyzeQuery(trimmed, customer.id);
