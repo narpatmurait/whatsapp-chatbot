@@ -50,8 +50,8 @@ const CustomerModel = {
     const customerCode = data.customer_code || `CUST-${Date.now().toString().slice(-6)}`;
     const [result] = await db.query(
       `INSERT INTO customers
-        (customer_code, name, mobile_number, email, gst_number, pan_number, company_name, address, status)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        (customer_code, name, mobile_number, email, gst_number, pan_number, company_name, address, drive_folder_id, drive_folder_url, status)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       [
         customerCode,
         data.name,
@@ -61,6 +61,8 @@ const CustomerModel = {
         data.pan_number || null,
         data.company_name || null,
         data.address || null,
+        data.drive_folder_id || null,
+        data.drive_folder_url || null,
         data.status || 'Active'
       ]
     );
@@ -81,6 +83,8 @@ const CustomerModel = {
         pan_number = ?,
         company_name = ?,
         address = ?,
+        drive_folder_id = ?,
+        drive_folder_url = ?,
         status = ?
        WHERE id = ?`,
       [
@@ -92,11 +96,17 @@ const CustomerModel = {
         data.pan_number ?? existing.pan_number,
         data.company_name ?? existing.company_name,
         data.address ?? existing.address,
+        data.drive_folder_id !== undefined ? data.drive_folder_id : existing.drive_folder_id,
+        data.drive_folder_url !== undefined ? data.drive_folder_url : existing.drive_folder_url,
         data.status ?? existing.status,
         id
       ]
     );
     return this.findById(id);
+  },
+
+  async touchDriveSync(id) {
+    await db.query('UPDATE customers SET drive_last_synced_at = NOW() WHERE id = ?', [id]);
   },
 
   async remove(id) {

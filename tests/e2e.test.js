@@ -1,9 +1,12 @@
 const { after, before, describe, it } = require('node:test');
 const assert = require('node:assert/strict');
+const crypto = require('node:crypto');
 const http = require('node:http');
+const env = require('../config/env');
 const db = require('../config/db');
 const UserModel = require('../models/userModel');
 const AuthService = require('../services/authService');
+const GoogleDriveService = require('../services/googleDriveService');
 const { hashPassword, signToken } = require('../services/adminAuthService');
 const app = require('../server');
 
@@ -84,6 +87,15 @@ after(async () => {
       }).catch(() => {});
     }
   }
+  // Clean up test conversations & messages created during this E2E run before deleting customers
+  if (customerId) {
+    await db.query('DELETE FROM conversations WHERE customer_id = ?', [customerId]).catch(() => {});
+  }
+  if (inactiveCustomerId) {
+    await db.query('DELETE FROM conversations WHERE customer_id = ?', [inactiveCustomerId]).catch(() => {});
+  }
+  await db.query("DELETE FROM conversations WHERE whatsapp_number LIKE '91999000%'").catch(() => {});
+
   // Clean up only the test records created during this E2E run
   if (customerId) {
     await db.query('DELETE FROM customers WHERE id = ?', [customerId]).catch(() => {});
@@ -522,5 +534,175 @@ describe('End-to-End Backend & Checklist Verification', () => {
     assert.equal(Boolean(otpRows[0]?.is_used), true);
     assert.equal(Number(otpRows[0]?.failed_attempts), 5);
     await db.query('DELETE FROM otp_verifications WHERE mobile_number = ?', [testMobile]).catch(() => {});
+  });
+
+  it('Google Drive Folder Sync, Meta Webhook HMAC + Statuses & Live DB OTP Toggle', async () => {
+    // 1. Verify Drive URL extraction & category inference
+    const folderParsed = GoogleDriveService.extractDriveId(
+      'https://drive.google.com/drive/folders/1AbCdEfGhIjKlMnOpQr'
+    );
+    assert.deepEqual(folderParsed, { type: 'folder', id: '1AbCdEfGhIjKlMnOpQr' });
+    const fileParsed = GoogleDriveService.extractDriveId(
+      'https://drive.google.com/file/d/9XyZ1234567890AbCdE/view?usp=sharing'
+    );
+    assert.deepEqual(fileParsed, { type: 'file', id: '9XyZ1234567890AbCdE' });
+    assert.deepEqual(GoogleDriveService.inferCategoryAndSubType('GSTR-3B_Dec_2026.pdf'), {
+      category: 'Tax Documents',
+      subType: 'GSTR-3B'
+    });
+
+    // 2. Verify Google Drive sync populates Neon documents + extracted_text + skips unchanged
+    const drivePdfBuf = createMinimalPdfBuffer('GSTR-3B Return Summary 27AABCM1234F1Z5');
+    const [custRows] = await db.query('SELECT * FROM customers WHERE id = ?', [customerId]);
+    const cust = custRows[0];
+
+    const fakeDriveId = `e2e_drive_file_${Date.now()}`;
+    const fakeModified = '2026-12-18T10:00:00.000Z';
+    const syncRes1 = await GoogleDriveService.syncCustomerFolder(
+      cust,
+      'https://drive.google.com/drive/folders/1AbCdEfGhIjKlMnOpQr',
+      {
+        listFilesFn: async () => [
+          {
+            id: fakeDriveId,
+            name: 'GSTR-3B_Dec_2026.pdf',
+            size: String(drivePdfBuf.length),
+            modifiedTime: fakeModified,
+            webViewLink: `https://drive.google.com/file/d/${fakeDriveId}/view`
+          }
+        ],
+        downloadFn: async () => drivePdfBuf
+      }
+    );
+    assert.equal(syncRes1.createdCount, 1);
+
+    const syncRes2 = await GoogleDriveService.syncCustomerFolder(
+      cust,
+      'https://drive.google.com/drive/folders/1AbCdEfGhIjKlMnOpQr',
+      {
+        listFilesFn: async () => [
+          {
+            id: fakeDriveId,
+            name: 'GSTR-3B_Dec_2026.pdf',
+            size: String(drivePdfBuf.length),
+            modifiedTime: fakeModified
+          }
+        ],
+        downloadFn: async () => drivePdfBuf
+      }
+    );
+    assert.equal(syncRes2.skippedCount, 1);
+
+    // 3. Verify Meta Webhook X-Hub-Signature-256 HMAC verification & status updates
+    const prevSecret = env.whatsapp.appSecret;
+    env.whatsapp.appSecret = 'e2e_test_meta_app_secret_12345';
+    try {
+      const webhookPayload = JSON.stringify({
+        entry: [
+          {
+            changes: [
+              {
+                value: {
+                  messages: [{ from: cust.mobile_number, text: { body: 'Send my GSTR-3B' } }]
+                }
+              }
+            ]
+          }
+        ]
+      });
+
+      const badRes = await fetch(`${baseUrl}/api/chatbot/webhook`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-hub-signature-256': 'sha256=deadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeef'
+        },
+        body: webhookPayload
+      });
+      assert.equal(badRes.status, 401);
+
+      const goodSig =
+        'sha256=' + crypto.createHmac('sha256', env.whatsapp.appSecret).update(webhookPayload).digest('hex');
+      const goodRes = await fetch(`${baseUrl}/api/chatbot/webhook`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-hub-signature-256': goodSig
+        },
+        body: webhookPayload
+      });
+      assert.equal(goodRes.status, 200);
+      const goodJson = await goodRes.json();
+      assert.equal(goodJson.data.document_found, true);
+
+      const simMsgId = goodJson.data.whatsapp_payload?.messageId;
+      assert.ok(simMsgId);
+
+      const statusPayload = JSON.stringify({
+        entry: [{ changes: [{ value: { statuses: [{ id: simMsgId, status: 'read' }] } }] }]
+      });
+      const statusSig =
+        'sha256=' + crypto.createHmac('sha256', env.whatsapp.appSecret).update(statusPayload).digest('hex');
+      const statusRes = await fetch(`${baseUrl}/api/chatbot/webhook`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'x-hub-signature-256': statusSig },
+        body: statusPayload
+      });
+      assert.equal(statusRes.status, 200);
+
+      const [msgRows] = await db.query(
+        'SELECT delivery_status FROM messages WHERE whatsapp_message_id = ? LIMIT 1',
+        [simMsgId]
+      );
+      assert.equal(msgRows[0]?.delivery_status, 'read');
+    } finally {
+      env.whatsapp.appSecret = prevSecret;
+    }
+
+    // 4. Verify persisted system_settings.wa_require_otp enforces OTP live in chatbot flow
+    const otpMobile = `91999000${String(Date.now() + 7).slice(-4)}`;
+    const otpCustRes = await apiFetch('/api/customers', {
+      method: 'POST',
+      token: adminToken,
+      body: { name: 'OTP Test Client', company_name: 'OTP Co', mobile_number: otpMobile, status: 'Active' }
+    });
+    assert.equal(otpCustRes.status, 201);
+    const otpCustId = otpCustRes.data.data.id;
+
+    try {
+      await apiFetch('/api/auth/settings', {
+        method: 'PUT',
+        token: adminToken,
+        body: { wa_require_otp: true }
+      });
+
+      const challenge = await apiFetch('/api/chatbot/simulate', {
+        method: 'POST',
+        token: adminToken,
+        body: { mobile_number: otpMobile, message: 'Hi' }
+      });
+      assert.equal(challenge.status, 200);
+      assert.equal(challenge.data.data.otp_sent, true);
+      const otpMatch = challenge.data.data.reply.match(/\*(\d{6})\*/);
+      assert.ok(otpMatch?.[1]);
+
+      const verified = await apiFetch('/api/chatbot/simulate', {
+        method: 'POST',
+        token: adminToken,
+        body: { mobile_number: otpMobile, message: otpMatch[1] }
+      });
+      assert.equal(verified.status, 200);
+      assert.equal(verified.data.data.authenticated, true);
+      assert.ok(verified.data.data.reply.includes('1. GST Documents'));
+    } finally {
+      await apiFetch('/api/auth/settings', {
+        method: 'PUT',
+        token: adminToken,
+        body: { wa_require_otp: false }
+      }).catch(() => {});
+      await db.query('DELETE FROM otp_verifications WHERE mobile_number = ?', [otpMobile]).catch(() => {});
+      await db.query('DELETE FROM conversations WHERE customer_id = ?', [otpCustId]).catch(() => {});
+      await db.query('DELETE FROM customers WHERE id = ?', [otpCustId]).catch(() => {});
+    }
   });
 });

@@ -11,6 +11,7 @@ const { requireFields } = require('../middlewares/validateMiddleware');
 const router = express.Router();
 
 router.get('/', requireAuth, DocumentController.list);
+router.post('/sync-drive-all', requireAuth, requireRole('Admin'), DocumentController.syncDriveAll);
 router.get('/:id', requireAuth, DocumentController.getById);
 router.get('/:id/download', requireAuthOrSignedDownload, DocumentController.download);
 router.post(

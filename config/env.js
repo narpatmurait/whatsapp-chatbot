@@ -71,5 +71,10 @@ module.exports = {
   openai: {
     apiKey: process.env.OPENAI_API_KEY || '',
     model: process.env.OPENAI_MODEL || 'gpt-4o-mini'
+  },
+  googleDrive: {
+    serviceAccountJson: process.env.GOOGLE_SERVICE_ACCOUNT_JSON || '',
+    apiKey: process.env.GOOGLE_API_KEY || '',
+    rootFolderId: process.env.GOOGLE_DRIVE_ROOT_FOLDER_ID || ''
   }
 };

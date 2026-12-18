@@ -1,3 +1,4 @@
+const fs = require('fs');
 const env = require('../config/env');
 const CustomerModel = require('../models/customerModel');
 const DocumentModel = require('../models/documentModel');
@@ -6,6 +7,7 @@ const ConversationModel = require('../models/conversationModel');
 const { signDownloadToken } = require('./adminAuthService');
 const AuthService = require('./authService');
 const AiSearchService = require('./aiSearchService');
+const GoogleDriveService = require('./googleDriveService');
 const WhatsAppService = require('./whatsappService');
 const NotificationService = require('./notificationService');
 
@@ -107,7 +109,7 @@ const ChatbotService = {
       return { conversation_id: conversation.id, reply, authenticated: false };
     }
 
-    if (env.auth.requireOtp && !conversation.is_authenticated) {
+    if (authCheck.requiresOtp && !conversation.is_authenticated) {
       if (conversation.current_menu_state === 'AWAITING_OTP' && /^\d{6}$/.test(trimmed)) {
         const valid = await AuthService.verifyOtp(mobileNumber, trimmed, customer.id);
         if (valid) {
@@ -322,7 +324,11 @@ const ChatbotService = {
   ) {
     let doc = prematchedDoc;
     if (!doc) {
-      const docs = await DocumentModel.findForCustomerSearch(customer.id, { category, query });
+      let docs = await DocumentModel.findForCustomerSearch(customer.id, { category, query });
+      if (!docs.length && customer.drive_folder_id && GoogleDriveService.isConfigured()) {
+        await GoogleDriveService.syncCustomerFolder(customer).catch(() => {});
+        docs = await DocumentModel.findForCustomerSearch(customer.id, { category, query });
+      }
       doc = docs[0] || null;
     }
 
@@ -347,13 +353,27 @@ const ChatbotService = {
     const downloadUrl = buildSignedDownloadUrl(doc.id, customer.id);
     await CustomerModel.touchLastDownload(customer.id);
 
+    let mediaBuffer = null;
+    if (env.whatsapp.mode === 'live') {
+      try {
+        if (doc.source_type === 'google_drive' && doc.drive_file_id) {
+          mediaBuffer = await GoogleDriveService.downloadFileBuffer(doc.drive_file_id);
+        } else if (doc.file_path && fs.existsSync(doc.file_path)) {
+          mediaBuffer = fs.readFileSync(doc.file_path);
+        }
+      } catch {
+        mediaBuffer = null;
+      }
+    }
+
     const delivery = await WhatsAppService.sendDocument(customer.mobile_number, {
       documentUrl: downloadUrl,
       filename: doc.file_name,
-      caption: `Here is your ${doc.document_name} (v${doc.version}).`
+      caption: `Here is your ${doc.document_name} (v${doc.version}).`,
+      mediaBuffer
     });
 
-    const reply = `Here is your ${doc.document_name}.\n📄 ${doc.file_name}\nDownload: ${downloadUrl}`;
+    const reply = `Here is your ${doc.document_name}.\n📄 ${doc.file_name}`;
     await ConversationModel.addMessage({
       conversation_id: conversation.id,
       sender: 'bot',
@@ -382,7 +402,11 @@ const ChatbotService = {
   },
 
   async sendCategoryDocuments(conversation, customer, category, startTime) {
-    const docs = await DocumentModel.findForCustomerSearch(customer.id, { category });
+    let docs = await DocumentModel.findForCustomerSearch(customer.id, { category });
+    if (!docs.length && customer.drive_folder_id && GoogleDriveService.isConfigured()) {
+      await GoogleDriveService.syncCustomerFolder(customer).catch(() => {});
+      docs = await DocumentModel.findForCustomerSearch(customer.id, { category });
+    }
     if (!docs.length) {
       await NotificationService.notifyAdmin({
         customerId: customer.id,
@@ -400,8 +424,7 @@ const ChatbotService = {
     }
 
     const lines = docs.map(
-      (d, idx) =>
-        `${idx + 1}. ${d.document_name} (v${d.version}) — ${buildSignedDownloadUrl(d.id, customer.id)}`
+      (d, idx) => `${idx + 1}. ${d.document_name} (v${d.version})`
     );
     const reply = `Here are your ${category}:\n\n${lines.join('\n')}`;
     await CustomerModel.touchLastDownload(customer.id);

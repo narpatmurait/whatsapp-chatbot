@@ -45,6 +45,14 @@ const DocumentModel = {
     return rows[0] || null;
   },
 
+  async findByDriveFileId(customerId, driveFileId) {
+    const [rows] = await db.query(
+      'SELECT * FROM documents WHERE customer_id = ? AND drive_file_id = ? LIMIT 1',
+      [customerId, driveFileId]
+    );
+    return rows[0] || null;
+  },
+
   async findForCustomerSearch(customerId, { category, query } = {}) {
     const conditions = ['customer_id = ?', "status != 'Pending'"];
     const params = [customerId];
@@ -91,8 +99,9 @@ const DocumentModel = {
     const [result] = await db.query(
       `INSERT INTO documents
         (customer_id, document_name, category, sub_type, file_name, file_path, file_size,
-         upload_date, expiry_date, version, remarks, extracted_text, uploaded_by, ai_index_status, indexed_at, status)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+         upload_date, expiry_date, version, remarks, extracted_text, uploaded_by, ai_index_status, indexed_at, status,
+         source_type, drive_file_id, drive_web_link, drive_modified_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       [
         data.customer_id,
         data.document_name,
@@ -109,7 +118,11 @@ const DocumentModel = {
         data.uploaded_by || 'Admin',
         data.ai_index_status || 'Indexed',
         data.indexed_at || new Date(),
-        data.status || 'Available'
+        data.status || 'Available',
+        data.source_type || 'upload',
+        data.drive_file_id || null,
+        data.drive_web_link || null,
+        data.drive_modified_at || null
       ]
     );
     return this.findById(result.insertId);
@@ -130,6 +143,8 @@ const DocumentModel = {
         extracted_text = ?,
         ai_index_status = ?,
         indexed_at = ?,
+        drive_web_link = ?,
+        drive_modified_at = ?,
         status = ?
        WHERE id = ?`,
       [
@@ -142,6 +157,8 @@ const DocumentModel = {
         data.extracted_text !== undefined ? data.extracted_text : existing.extracted_text,
         data.ai_index_status ?? existing.ai_index_status,
         data.indexed_at !== undefined ? data.indexed_at : existing.indexed_at,
+        data.drive_web_link !== undefined ? data.drive_web_link : existing.drive_web_link,
+        data.drive_modified_at !== undefined ? data.drive_modified_at : existing.drive_modified_at,
         data.status ?? existing.status,
         id
       ]

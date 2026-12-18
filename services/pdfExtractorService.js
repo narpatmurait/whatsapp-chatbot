@@ -2,18 +2,21 @@ const fs = require('fs');
 const path = require('path');
 const zlib = require('zlib');
 
+function hasPdfMagicHeaderBuffer(buffer) {
+  if (!Buffer.isBuffer(buffer) || buffer.length < 5) return false;
+  return buffer.subarray(0, 5).toString('ascii') === '%PDF-';
+}
+
 function extractTextFallbackFromBuffer(buffer) {
   const raw = buffer.toString('latin1');
   const chunks = [];
 
-  // Extract uncompressed PDF text operators: (...) Tj
   const directMatches = raw.match(/\(([^()\\]*(?:\\.[^()\\]*)*)\)\s*Tj/g) || [];
   for (const m of directMatches) {
     const inner = m.replace(/^\(/, '').replace(/\)\s*Tj$/, '');
     chunks.push(inner.replace(/\\([()\\])/g, '$1'));
   }
 
-  // Extract FlateDecode streams if present
   const streamRegex = /stream\r?\n([\s\S]*?)\r?\nendstream/g;
   let match;
   while ((match = streamRegex.exec(raw)) !== null) {
@@ -33,16 +36,15 @@ function extractTextFallbackFromBuffer(buffer) {
 }
 
 const PdfExtractorService = {
-  async extractFromFile(filePath) {
+  hasPdfMagicHeaderBuffer,
+
+  async extractFromBuffer(buffer) {
     try {
-      const absPath = path.resolve(filePath);
-      if (!fs.existsSync(absPath)) {
+      if (!Buffer.isBuffer(buffer) || buffer.length === 0) {
         return { success: false, text: '', status: 'Failed' };
       }
-      const buffer = fs.readFileSync(absPath);
-      let extractedText = '';
 
-      // Lazy-load pdf-parse only during extraction so native/worker deps never break cold boot
+      let extractedText = '';
       try {
         const { PDFParse } = require('pdf-parse');
         const parser = new PDFParse({ data: buffer });
@@ -63,6 +65,23 @@ const PdfExtractorService = {
         text: cleaned,
         status: 'Indexed'
       };
+    } catch (_err) {
+      return {
+        success: false,
+        text: '',
+        status: 'Failed'
+      };
+    }
+  },
+
+  async extractFromFile(filePath) {
+    try {
+      const absPath = path.resolve(filePath);
+      if (!fs.existsSync(absPath)) {
+        return { success: false, text: '', status: 'Failed' };
+      }
+      const buffer = fs.readFileSync(absPath);
+      return this.extractFromBuffer(buffer);
     } catch (_err) {
       return {
         success: false,

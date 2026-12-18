@@ -1,6 +1,28 @@
 const db = require('../config/db');
 const AuthLogModel = require('../models/authLogModel');
 const CustomerModel = require('../models/customerModel');
+const GoogleDriveService = require('../services/googleDriveService');
+
+function withParsedDriveFolder(body = {}) {
+  const payload = { ...body };
+  if (payload.drive_folder_url !== undefined) {
+    const trimmedUrl = String(payload.drive_folder_url || '').trim();
+    if (!trimmedUrl) {
+      payload.drive_folder_url = null;
+      payload.drive_folder_id = null;
+    } else {
+      const parsed = GoogleDriveService.extractDriveId(trimmedUrl);
+      if (!parsed) {
+        const err = new Error('Invalid Google Drive folder URL or ID.');
+        err.statusCode = 400;
+        throw err;
+      }
+      payload.drive_folder_url = trimmedUrl;
+      payload.drive_folder_id = parsed.id;
+    }
+  }
+  return payload;
+}
 
 const CustomerController = {
   async list(req, res, next) {
@@ -113,7 +135,8 @@ const CustomerController = {
 
   async create(req, res, next) {
     try {
-      const customer = await CustomerModel.create(req.body);
+      const payload = withParsedDriveFolder(req.body);
+      const customer = await CustomerModel.create(payload);
       res.status(201).json({ success: true, data: customer });
     } catch (err) {
       if (err.code === 'ER_DUP_ENTRY' || err.code === '23505') {
@@ -126,11 +149,36 @@ const CustomerController = {
 
   async update(req, res, next) {
     try {
-      const updated = await CustomerModel.update(req.params.id, req.body);
+      const payload = withParsedDriveFolder(req.body);
+      const updated = await CustomerModel.update(req.params.id, payload);
       if (!updated) {
         return res.status(404).json({ success: false, message: 'Customer not found' });
       }
       return res.json({ success: true, data: updated });
+    } catch (err) {
+      return next(err);
+    }
+  },
+
+  async syncDrive(req, res, next) {
+    try {
+      const customer = await CustomerModel.findById(req.params.id);
+      if (!customer) {
+        return res.status(404).json({ success: false, message: 'Customer not found' });
+      }
+
+      const summary = await GoogleDriveService.syncCustomerFolder(
+        customer,
+        req.body?.drive_folder_url
+      );
+      const refreshed = await CustomerModel.findById(customer.id);
+      return res.json({
+        success: true,
+        data: {
+          ...summary,
+          customer: refreshed
+        }
+      });
     } catch (err) {
       return next(err);
     }

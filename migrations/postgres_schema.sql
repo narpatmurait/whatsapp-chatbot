@@ -182,3 +182,13 @@ INSERT INTO system_settings (setting_key, setting_value) VALUES
   ('wa_require_otp', 'false'),
   ('wa_active_only', 'true')
 ON CONFLICT (setting_key) DO NOTHING;
+
+ALTER TABLE customers ADD COLUMN IF NOT EXISTS drive_folder_id VARCHAR(120) NULL;
+ALTER TABLE customers ADD COLUMN IF NOT EXISTS drive_folder_url TEXT NULL;
+ALTER TABLE customers ADD COLUMN IF NOT EXISTS drive_last_synced_at TIMESTAMPTZ NULL;
+
+ALTER TABLE documents ADD COLUMN IF NOT EXISTS source_type VARCHAR(20) NOT NULL DEFAULT 'upload';
+ALTER TABLE documents ADD COLUMN IF NOT EXISTS drive_file_id VARCHAR(120) NULL;
+ALTER TABLE documents ADD COLUMN IF NOT EXISTS drive_web_link TEXT NULL;
+ALTER TABLE documents ADD COLUMN IF NOT EXISTS drive_modified_at TIMESTAMPTZ NULL;
+CREATE INDEX IF NOT EXISTS idx_documents_drive_file ON documents (drive_file_id);
