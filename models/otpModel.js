@@ -9,10 +9,11 @@ const OtpModel = {
       'UPDATE otp_verifications SET is_used = TRUE WHERE mobile_number = ? AND is_used = FALSE',
       [mobileNumber]
     );
+    const expiresAt = new Date(Date.now() + Number(expiryMinutes) * 60000);
     const [result] = await db.query(
       `INSERT INTO otp_verifications (mobile_number, otp_code, expires_at)
-       VALUES (?, ?, DATE_ADD(NOW(), INTERVAL ? MINUTE))`,
-      [mobileNumber, otpCode, expiryMinutes]
+       VALUES (?, ?, ?)`,
+      [mobileNumber, otpCode, expiresAt]
     );
     return result.insertId;
   },

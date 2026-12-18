@@ -19,14 +19,15 @@ const NotificationModel = {
   },
 
   async existsRecent({ customer_id, event_type, title, hours = 24 }) {
+    const sinceDate = new Date(Date.now() - Number(hours) * 3600000);
     const [rows] = await db.query(
       `SELECT id FROM notifications
        WHERE customer_id = ?
          AND event_type = ?
          AND title = ?
-         AND created_at >= DATE_SUB(NOW(), INTERVAL ? HOUR)
+         AND created_at >= ?
        LIMIT 1`,
-      [customer_id, event_type, title, Number(hours)]
+      [customer_id, event_type, title, sinceDate]
     );
     return rows.length > 0;
   },
@@ -41,7 +42,7 @@ const NotificationModel = {
     }
     if (is_read !== undefined) {
       conditions.push('n.is_read = ?');
-      params.push(is_read === 'true' || is_read === true ? 1 : 0);
+      params.push(Boolean(is_read === 'true' || is_read === true));
     }
 
     const whereClause = conditions.length ? `WHERE ${conditions.join(' AND ')}` : '';

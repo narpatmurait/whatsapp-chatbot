@@ -57,7 +57,7 @@ const ConversationModel = {
         data.document_id || null,
         data.ai_confidence ?? null,
         data.response_time_ms ?? null,
-        data.is_failed_request ? 1 : 0,
+        Boolean(data.is_failed_request),
         data.whatsapp_message_id || null,
         data.delivery_status || 'sent'
       ]

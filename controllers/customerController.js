@@ -116,7 +116,7 @@ const CustomerController = {
       const customer = await CustomerModel.create(req.body);
       res.status(201).json({ success: true, data: customer });
     } catch (err) {
-      if (err.code === 'ER_DUP_ENTRY') {
+      if (err.code === 'ER_DUP_ENTRY' || err.code === '23505') {
         err.statusCode = 409;
         err.message = 'Customer with this mobile number or customer_code already exists';
       }

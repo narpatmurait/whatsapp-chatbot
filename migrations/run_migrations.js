@@ -1,9 +1,27 @@
 const fs = require('fs');
 const path = require('path');
-const mysql = require('mysql2/promise');
 const env = require('../config/env');
 
-async function runMigrations() {
+async function runPostgresMigrations() {
+  const { Client } = require('pg');
+  const client = new Client({
+    connectionString: env.db.url,
+    ssl: { rejectUnauthorized: false }
+  });
+  await client.connect();
+  try {
+    const sqlPath = path.join(__dirname, 'postgres_schema.sql');
+    const sql = fs.readFileSync(sqlPath, 'utf8');
+    console.log('Running PostgreSQL schema migration: postgres_schema.sql...');
+    await client.query(sql);
+    console.log('PostgreSQL schema and defaults executed successfully.');
+  } finally {
+    await client.end();
+  }
+}
+
+async function runMysqlMigrations() {
+  const mysql = require('mysql2/promise');
   const connection = await mysql.createConnection({
     host: env.db.host,
     port: env.db.port,
@@ -17,7 +35,7 @@ async function runMigrations() {
     const migrationsDir = __dirname;
     const sqlFiles = fs
       .readdirSync(migrationsDir)
-      .filter((file) => file.endsWith('.sql'))
+      .filter((file) => file.endsWith('.sql') && file !== 'postgres_schema.sql')
       .sort();
 
     for (const file of sqlFiles) {
@@ -31,6 +49,13 @@ async function runMigrations() {
   } finally {
     await connection.end();
   }
+}
+
+async function runMigrations() {
+  if (env.db.isPostgres) {
+    return runPostgresMigrations();
+  }
+  return runMysqlMigrations();
 }
 
 runMigrations().catch((err) => {

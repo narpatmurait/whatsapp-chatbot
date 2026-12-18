@@ -47,14 +47,26 @@ const SettingsModel = {
       if (val === undefined) continue;
       const serialized =
         typeof val === 'string' ? val : typeof val === 'boolean' ? String(val) : JSON.stringify(val);
-      await db.query(
-        `INSERT INTO system_settings (setting_key, setting_value, updated_by)
-         VALUES (?, ?, ?)
-         ON DUPLICATE KEY UPDATE
-           setting_value = VALUES(setting_value),
-           updated_by = VALUES(updated_by)`,
-        [key, serialized, userId]
-      );
+      if (db.isPostgres) {
+        await db.query(
+          `INSERT INTO system_settings (setting_key, setting_value, updated_by)
+           VALUES (?, ?, ?)
+           ON CONFLICT (setting_key) DO UPDATE SET
+             setting_value = EXCLUDED.setting_value,
+             updated_by = EXCLUDED.updated_by,
+             updated_at = NOW()`,
+          [key, serialized, userId]
+        );
+      } else {
+        await db.query(
+          `INSERT INTO system_settings (setting_key, setting_value, updated_by)
+           VALUES (?, ?, ?)
+           ON DUPLICATE KEY UPDATE
+             setting_value = VALUES(setting_value),
+             updated_by = VALUES(updated_by)`,
+          [key, serialized, userId]
+        );
+      }
     }
     return this.getAll();
   }

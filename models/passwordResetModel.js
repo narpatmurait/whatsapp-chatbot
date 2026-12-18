@@ -8,10 +8,11 @@ const PasswordResetModel = {
     await db.query('UPDATE password_resets SET is_used = TRUE WHERE user_id = ? AND is_used = FALSE', [
       user_id
     ]);
+    const expiresAt = new Date(Date.now() + Number(expiryMinutes) * 60000);
     const [result] = await db.query(
       `INSERT INTO password_resets (user_id, email, reset_token, expires_at)
-       VALUES (?, ?, ?, DATE_ADD(NOW(), INTERVAL ? MINUTE))`,
-      [user_id, email.toLowerCase(), reset_token, expiryMinutes]
+       VALUES (?, ?, ?, ?)`,
+      [user_id, email.toLowerCase(), reset_token, expiresAt]
     );
     return result.insertId;
   },

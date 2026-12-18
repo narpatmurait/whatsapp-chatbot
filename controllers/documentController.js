@@ -3,10 +3,11 @@ const path = require('path');
 const AuthLogModel = require('../models/authLogModel');
 const DocumentModel = require('../models/documentModel');
 const CustomerModel = require('../models/customerModel');
+const { uploadsDir } = require('../middlewares/uploadMiddleware');
 const NotificationService = require('../services/notificationService');
 const PdfExtractorService = require('../services/pdfExtractorService');
 
-const UPLOADS_ROOT = path.resolve(__dirname, '..', 'uploads');
+const UPLOADS_ROOT = path.resolve(uploadsDir);
 
 function hasPdfMagicHeader(filePath) {
   try {

@@ -7,6 +7,12 @@ const jwtSecret = process.env.JWT_SECRET || 'demo_jwt_secret_change_in_productio
 const whatsappVerifyToken = process.env.WHATSAPP_VERIFY_TOKEN || 'demo_verify_token';
 const whatsappMode = process.env.WHATSAPP_MODE || 'demo';
 const whatsappAppSecret = process.env.WHATSAPP_APP_SECRET || '';
+const databaseUrl = process.env.DATABASE_URL || '';
+const isPostgres =
+  databaseUrl.startsWith('postgres://') ||
+  databaseUrl.startsWith('postgresql://') ||
+  String(process.env.DB_CLIENT || '').toLowerCase() === 'postgres';
+
 const corsOrigins = String(
   process.env.CORS_ORIGIN ||
     (nodeEnv === 'production'
@@ -38,6 +44,9 @@ module.exports = {
   baseUrl: process.env.BASE_URL || 'http://localhost:5000',
   corsOrigins,
   db: {
+    client: isPostgres ? 'postgres' : 'mysql',
+    isPostgres,
+    url: databaseUrl,
     host: process.env.DB_HOST || '127.0.0.1',
     port: Number(process.env.DB_PORT) || 3306,
     user: process.env.DB_USER || 'root',

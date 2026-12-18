@@ -56,7 +56,7 @@ const DocumentModel = {
 
     if (query) {
       conditions.push(
-        '(LOWER(document_name) LIKE ? OR LOWER(COALESCE(sub_type, "")) LIKE ? OR LOWER(COALESCE(remarks, "")) LIKE ? OR LOWER(COALESCE(extracted_text, "")) LIKE ?)'
+        "(LOWER(document_name) LIKE ? OR LOWER(COALESCE(sub_type, '')) LIKE ? OR LOWER(COALESCE(remarks, '')) LIKE ? OR LOWER(COALESCE(extracted_text, '')) LIKE ?)"
       );
       const term = `%${query.toLowerCase()}%`;
       params.push(term, term, term, term);
@@ -72,16 +72,17 @@ const DocumentModel = {
   },
 
   async findExpiringWithinDays(days = 7) {
+    const cutoffDate = new Date(Date.now() + Number(days) * 86400000).toISOString().slice(0, 10);
     const [rows] = await db.query(
       `SELECT d.*, c.name AS customer_name, c.mobile_number, c.status AS customer_status
        FROM documents d
        JOIN customers c ON d.customer_id = c.id
        WHERE d.expiry_date IS NOT NULL
-         AND d.expiry_date <= DATE_ADD(CURDATE(), INTERVAL ? DAY)
+         AND d.expiry_date <= ?
          AND d.status != 'Pending'
          AND c.status = 'Active'
        ORDER BY d.expiry_date ASC`,
-      [Number(days)]
+      [cutoffDate]
     );
     return rows;
   },

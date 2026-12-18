@@ -11,7 +11,9 @@ const CustomerModel = {
     }
 
     if (search) {
-      conditions.push('(name LIKE ? OR mobile_number LIKE ? OR company_name LIKE ? OR customer_code LIKE ?)');
+      conditions.push(
+        "(LOWER(name) LIKE LOWER(?) OR LOWER(mobile_number) LIKE LOWER(?) OR LOWER(COALESCE(company_name, '')) LIKE LOWER(?) OR LOWER(customer_code) LIKE LOWER(?))"
+      );
       const term = `%${search}%`;
       params.push(term, term, term, term);
     }
@@ -21,7 +23,7 @@ const CustomerModel = {
       `SELECT c.*,
         (SELECT COUNT(*) FROM documents d WHERE d.customer_id = c.id) AS total_documents,
         (SELECT COUNT(*) FROM documents d WHERE d.customer_id = c.id AND d.status = 'Pending') AS pending_documents,
-        (SELECT COUNT(*) FROM documents d WHERE d.customer_id = c.id AND (d.status = 'Expired' OR (d.expiry_date IS NOT NULL AND d.expiry_date < CURDATE()))) AS expired_documents,
+        (SELECT COUNT(*) FROM documents d WHERE d.customer_id = c.id AND (d.status = 'Expired' OR (d.expiry_date IS NOT NULL AND d.expiry_date < CURRENT_DATE))) AS expired_documents,
         (SELECT COUNT(*) FROM services s WHERE s.status = 'Active') AS services_active,
         (SELECT d.file_name FROM documents d WHERE d.customer_id = c.id ORDER BY d.upload_date DESC, d.id DESC LIMIT 1) AS last_document_name
        FROM customers c ${whereClause} ORDER BY c.created_at DESC`,
@@ -38,7 +40,7 @@ const CustomerModel = {
   async findByMobile(mobileNumber) {
     const normalized = String(mobileNumber).replace(/[^0-9]/g, '');
     const [rows] = await db.query(
-      'SELECT * FROM customers WHERE REPLACE(REPLACE(REPLACE(mobile_number, "+", ""), " ", ""), "-", "") = ? OR mobile_number = ? LIMIT 1',
+      "SELECT * FROM customers WHERE REPLACE(REPLACE(REPLACE(mobile_number, '+', ''), ' ', ''), '-', '') = ? OR mobile_number = ? LIMIT 1",
       [normalized, mobileNumber]
     );
     return rows[0] || null;
@@ -118,7 +120,7 @@ const CustomerModel = {
       `SELECT
         COUNT(*) AS total_documents,
         SUM(CASE WHEN status = 'Pending' THEN 1 ELSE 0 END) AS pending_documents,
-        SUM(CASE WHEN status = 'Expired' OR (expiry_date IS NOT NULL AND expiry_date < CURDATE()) THEN 1 ELSE 0 END) AS expired_documents
+        SUM(CASE WHEN status = 'Expired' OR (expiry_date IS NOT NULL AND expiry_date < CURRENT_DATE) THEN 1 ELSE 0 END) AS expired_documents
        FROM documents
        WHERE customer_id = ?`,
       [id]

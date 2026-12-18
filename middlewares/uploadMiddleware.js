@@ -2,14 +2,24 @@ const fs = require('fs');
 const path = require('path');
 const multer = require('multer');
 
-const uploadsDir = path.join(__dirname, '..', 'uploads');
-if (!fs.existsSync(uploadsDir)) {
-  fs.mkdirSync(uploadsDir, { recursive: true });
+const uploadsDir = process.env.VERCEL
+  ? path.join('/tmp', 'uploads')
+  : path.resolve(__dirname, '..', 'uploads');
+
+function ensureUploadsDir() {
+  if (!fs.existsSync(uploadsDir)) {
+    fs.mkdirSync(uploadsDir, { recursive: true });
+  }
 }
 
 const storage = multer.diskStorage({
   destination: (_req, _file, cb) => {
-    cb(null, uploadsDir);
+    try {
+      ensureUploadsDir();
+      cb(null, uploadsDir);
+    } catch (err) {
+      cb(err);
+    }
   },
   filename: (_req, file, cb) => {
     const safeName = file.originalname.replace(/[^a-zA-Z0-9._-]/g, '_');
@@ -33,4 +43,4 @@ const uploadPdf = multer({
   limits: { fileSize: 20 * 1024 * 1024 } // 20 MB limit
 });
 
-module.exports = { uploadPdf };
+module.exports = { uploadPdf, uploadsDir };
