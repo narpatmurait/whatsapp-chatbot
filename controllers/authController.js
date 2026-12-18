@@ -1,12 +1,13 @@
-const env = require('../config/env');
 const AuthLogModel = require('../models/authLogModel');
 const PasswordResetModel = require('../models/passwordResetModel');
+const SettingsModel = require('../models/settingsModel');
 const UserModel = require('../models/userModel');
 const {
   generateResetCode,
   getPermissionsForRole,
   hashPassword,
   signToken,
+  validatePasswordStrength,
   verifyPassword
 } = require('../services/adminAuthService');
 
@@ -29,14 +30,37 @@ function getClientIp(req) {
 }
 
 const AuthController = {
+  async status(_req, res, next) {
+    try {
+      const adminCount = await UserModel.countAdmins();
+      return res.json({
+        success: true,
+        data: {
+          singleAdminMode: true,
+          adminExists: adminCount > 0,
+          registrationOpen: adminCount === 0
+        }
+      });
+    } catch (err) {
+      return next(err);
+    }
+  },
+
   async register(req, res, next) {
     try {
-      const { full_name, firm_name, email, password, role } = req.body;
-      if (String(password).length < 6) {
-        return res.status(400).json({
+      const adminCount = await UserModel.countAdmins();
+      if (adminCount > 0) {
+        return res.status(403).json({
           success: false,
-          message: 'Password must be at least 6 characters.'
+          message:
+            'Public registration is disabled. This workspace enforces a single Administrator; sign in or ask the Administrator to provision an Executive account.'
         });
+      }
+
+      const { full_name, firm_name, email, password } = req.body;
+      const strengthError = validatePasswordStrength(password);
+      if (strengthError) {
+        return res.status(400).json({ success: false, message: strengthError });
       }
 
       const existing = await UserModel.findByEmail(email);
@@ -47,28 +71,23 @@ const AuthController = {
         });
       }
 
-      // First registered account becomes Admin; subsequent self-registrations can be Admin or Executive
-      const allUsers = await UserModel.findAll();
-      const assignedRole =
-        allUsers.length === 0 ? 'Admin' : role === 'Executive' ? 'Executive' : 'Admin';
-
       const password_hash = hashPassword(password);
       const user = await UserModel.create({
         full_name: String(full_name).trim(),
         firm_name: firm_name ? String(firm_name).trim() : 'ABC Consultants',
         email: String(email).trim(),
         password_hash,
-        role: assignedRole
+        role: 'Admin'
       });
 
       await AuthLogModel.create({
         actor_type: 'admin',
         actor_identifier: user.email,
         user_id: user.id,
-        action: 'ADMIN_REGISTER',
+        action: 'ADMIN_BOOTSTRAP_REGISTER',
         status: 'success',
         ip_address: getClientIp(req),
-        details: `Registered ${user.role} account`
+        details: 'Initialized sole workspace Admin account'
       }).catch(() => {});
 
       const token = signToken({ id: user.id, email: user.email, role: user.role });
@@ -78,6 +97,56 @@ const AuthController = {
           token,
           user: formatUserResponse(user)
         }
+      });
+    } catch (err) {
+      return next(err);
+    }
+  },
+
+  async createStaffUser(req, res, next) {
+    try {
+      const { full_name, firm_name, email, password, role } = req.body;
+      if (role && role !== 'Executive') {
+        return res.status(400).json({
+          success: false,
+          message: 'Single-Admin policy: only Executive staff accounts can be added.'
+        });
+      }
+
+      const strengthError = validatePasswordStrength(password);
+      if (strengthError) {
+        return res.status(400).json({ success: false, message: strengthError });
+      }
+
+      const existing = await UserModel.findByEmail(email);
+      if (existing) {
+        return res.status(409).json({
+          success: false,
+          message: 'An account with this work email already exists.'
+        });
+      }
+
+      const user = await UserModel.create({
+        full_name: String(full_name).trim(),
+        firm_name: firm_name ? String(firm_name).trim() : req.user.firm_name || 'ABC Consultants',
+        email: String(email).trim(),
+        password_hash: hashPassword(password),
+        role: 'Executive'
+      });
+
+      await AuthLogModel.create({
+        actor_type: 'admin',
+        actor_identifier: req.user.email,
+        user_id: req.user.id,
+        action: 'RBAC_STAFF_CREATE',
+        status: 'success',
+        ip_address: getClientIp(req),
+        details: `Created Executive account ${user.email}`
+      }).catch(() => {});
+
+      return res.status(201).json({
+        success: true,
+        data: formatUserResponse(user)
       });
     } catch (err) {
       return next(err);
@@ -163,19 +232,26 @@ const AuthController = {
       const trimmedEmail = String(req.body.email || '').trim().toLowerCase();
       const user = await UserModel.findByEmail(trimmedEmail);
 
-      if (!user) {
+      if (!user || user.status !== 'Active') {
         await AuthLogModel.create({
           actor_type: 'admin',
           actor_identifier: trimmedEmail,
+          user_id: user?.id || null,
           action: 'PASSWORD_RESET_REQUEST',
           status: 'failed',
           ip_address: getClientIp(req),
-          details: 'Email not found'
+          details: user ? 'Inactive account reset blocked' : 'Unknown email reset request'
         }).catch(() => {});
 
-        return res.status(404).json({
-          success: false,
-          message: 'No account found with that email address.'
+        // Uniform response prevents email enumeration
+        return res.json({
+          success: true,
+          message:
+            'If an active account matches that work email, a 6-digit reset code has been issued (15-minute expiry).',
+          data: {
+            email: trimmedEmail,
+            expiresInMinutes: 15
+          }
         });
       }
 
@@ -199,11 +275,11 @@ const AuthController = {
 
       return res.json({
         success: true,
-        message: 'A 6-digit password reset code has been generated and expires in 15 minutes.',
+        message:
+          'If an active account matches that work email, a 6-digit reset code has been issued (15-minute expiry).',
         data: {
           email: user.email,
-          expiresInMinutes: 15,
-          ...(env.nodeEnv !== 'production' ? { resetCode } : {})
+          expiresInMinutes: 15
         }
       });
     } catch (err) {
@@ -216,11 +292,9 @@ const AuthController = {
       const { email, reset_code, new_password } = req.body;
       const trimmedEmail = String(email || '').trim().toLowerCase();
 
-      if (String(new_password || '').length < 6) {
-        return res.status(400).json({
-          success: false,
-          message: 'New password must be at least 6 characters.'
-        });
+      const strengthError = validatePasswordStrength(new_password);
+      if (strengthError) {
+        return res.status(400).json({ success: false, message: strengthError });
       }
 
       const resetRecord = await PasswordResetModel.findValid(trimmedEmail, String(reset_code).trim());
@@ -231,7 +305,7 @@ const AuthController = {
           action: 'PASSWORD_RESET_CONFIRM',
           status: 'failed',
           ip_address: getClientIp(req),
-          details: 'Invalid or expired reset code'
+          details: 'Invalid, expired, or locked reset code'
         }).catch(() => {});
 
         return res.status(400).json({
@@ -289,11 +363,9 @@ const AuthController = {
   async changePassword(req, res, next) {
     try {
       const { current_password, new_password } = req.body;
-      if (String(new_password || '').length < 6) {
-        return res.status(400).json({
-          success: false,
-          message: 'New password must be at least 6 characters.'
-        });
+      const strengthError = validatePasswordStrength(new_password);
+      if (strengthError) {
+        return res.status(400).json({ success: false, message: strengthError });
       }
 
       const fullUser = await UserModel.findByIdWithPassword(req.user.id);
@@ -345,14 +417,37 @@ const AuthController = {
       if (status && !['Active', 'Inactive'].includes(status)) {
         return res.status(400).json({ success: false, message: 'Status must be Active or Inactive.' });
       }
-      if (targetId === req.user.id && status === 'Inactive') {
-        return res.status(400).json({ success: false, message: 'You cannot deactivate your own active session.' });
+
+      const targetUser = await UserModel.findById(targetId);
+      if (!targetUser) {
+        return res.status(404).json({ success: false, message: 'User not found.' });
+      }
+
+      // Single-Admin invariant: cannot demote/deactivate the Admin or promote a second Admin
+      if (targetUser.role === 'Admin') {
+        if (role && role !== 'Admin') {
+          return res.status(400).json({
+            success: false,
+            message: 'The sole workspace Admin cannot be downgraded to Executive.'
+          });
+        }
+        if (status === 'Inactive') {
+          return res.status(400).json({
+            success: false,
+            message: 'The sole workspace Admin account cannot be deactivated.'
+          });
+        }
+      } else if (role === 'Admin') {
+        const adminCount = await UserModel.countAdmins();
+        if (adminCount >= 1) {
+          return res.status(400).json({
+            success: false,
+            message: 'Single-Admin policy: only one Admin account is permitted in this workspace.'
+          });
+        }
       }
 
       const updated = await UserModel.updateRoleAndStatus(targetId, { role, status });
-      if (!updated) {
-        return res.status(404).json({ success: false, message: 'User not found.' });
-      }
 
       await AuthLogModel.create({
         actor_type: 'admin',
@@ -384,6 +479,66 @@ const AuthController = {
         success: true,
         count: logs.length,
         data: logs
+      });
+    } catch (err) {
+      return next(err);
+    }
+  },
+
+  async getSettings(_req, res, next) {
+    try {
+      const all = await SettingsModel.getAll();
+      return res.json({
+        success: true,
+        data: {
+          wa_mobile_verify: Boolean(all.wa_mobile_verify),
+          wa_require_otp: Boolean(all.wa_require_otp),
+          wa_active_only: Boolean(all.wa_active_only),
+          role_matrix_json: all.role_matrix_json || null
+        }
+      });
+    } catch (err) {
+      return next(err);
+    }
+  },
+
+  async updateSettings(req, res, next) {
+    try {
+      const updates = {};
+      if (req.body.wa_mobile_verify !== undefined) {
+        updates.wa_mobile_verify = Boolean(req.body.wa_mobile_verify);
+      }
+      if (req.body.wa_require_otp !== undefined) {
+        updates.wa_require_otp = Boolean(req.body.wa_require_otp);
+      }
+      if (req.body.wa_active_only !== undefined) {
+        updates.wa_active_only = Boolean(req.body.wa_active_only);
+      }
+      if (req.body.role_matrix_json !== undefined) {
+        updates.role_matrix_json = Array.isArray(req.body.role_matrix_json)
+          ? req.body.role_matrix_json
+          : null;
+      }
+
+      const saved = await SettingsModel.upsertMany(updates, req.user.id);
+      await AuthLogModel.create({
+        actor_type: 'admin',
+        actor_identifier: req.user.email,
+        user_id: req.user.id,
+        action: 'SETTINGS_UPDATE',
+        status: 'success',
+        ip_address: getClientIp(req),
+        details: `Updated keys: ${Object.keys(updates).join(', ')}`
+      }).catch(() => {});
+
+      return res.json({
+        success: true,
+        data: {
+          wa_mobile_verify: Boolean(saved.wa_mobile_verify),
+          wa_require_otp: Boolean(saved.wa_require_otp),
+          wa_active_only: Boolean(saved.wa_active_only),
+          role_matrix_json: saved.role_matrix_json || null
+        }
       });
     } catch (err) {
       return next(err);

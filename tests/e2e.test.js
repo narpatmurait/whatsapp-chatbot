@@ -2,6 +2,9 @@ const { after, before, describe, it } = require('node:test');
 const assert = require('node:assert/strict');
 const http = require('node:http');
 const db = require('../config/db');
+const UserModel = require('../models/userModel');
+const AuthService = require('../services/authService');
+const { hashPassword, signToken } = require('../services/adminAuthService');
 const app = require('../server');
 
 let server;
@@ -114,31 +117,71 @@ after(async () => {
 });
 
 describe('End-to-End Backend & Checklist Verification', () => {
-  it('13.1 & 2.x: Auth Register, Login, Forgot/Reset Password, Profile, RBAC & 401 Protection', async () => {
+  it('13.1 & 2.x: Single-Admin Registration Lock, Staff Creation, Uniform Reset, Profile, RBAC & 401 Protection', async () => {
     // Unauthenticated access to admin route must return 401
     const unauth = await apiFetch('/api/customers');
     assert.equal(unauth.status, 401);
 
+    // Public auth status check must report registrationOpen=false if Admin already exists
+    const authStatus = await apiFetch('/api/auth/status');
+    assert.equal(authStatus.status, 200);
+    assert.equal(authStatus.data.data.singleAdminMode, true);
+
     const adminEmail = `admin_e2etest_${Date.now()}@abcconsultants.in`;
-    const regAdmin = await apiFetch('/api/auth/register', {
-      method: 'POST',
-      body: {
+    if (authStatus.data.data.registrationOpen) {
+      const regAdmin = await apiFetch('/api/auth/register', {
+        method: 'POST',
+        body: {
+          full_name: 'E2E Admin',
+          firm_name: 'ABC Consultants',
+          email: adminEmail,
+          password: 'Password123'
+        }
+      });
+      assert.equal(regAdmin.status, 201);
+      adminToken = regAdmin.data.data.token;
+      adminUserId = regAdmin.data.data.user.id;
+    } else {
+      // Admin already exists: public /register must be blocked with 403
+      const blockedReg = await apiFetch('/api/auth/register', {
+        method: 'POST',
+        body: {
+          full_name: 'Attacker Admin',
+          email: adminEmail,
+          password: 'Password123'
+        }
+      });
+      assert.equal(blockedReg.status, 403);
+
+      // Provision isolated E2E test Admin record via model for test harness
+      const testAdmin = await UserModel.create({
         full_name: 'E2E Admin',
         firm_name: 'ABC Consultants',
         email: adminEmail,
+        password_hash: hashPassword('Password123'),
+        role: 'Admin'
+      });
+      adminUserId = testAdmin.id;
+      adminToken = signToken({ id: testAdmin.id, email: testAdmin.email, role: 'Admin' });
+    }
+
+    // Create Executive staff account via Admin-only endpoint (role=Admin must be rejected)
+    const execEmail = `exec_e2etest_${Date.now()}@abcconsultants.in`;
+    const promoteAttempt = await apiFetch('/api/auth/users', {
+      method: 'POST',
+      token: adminToken,
+      body: {
+        full_name: 'Invalid Second Admin',
+        email: execEmail,
         password: 'Password123',
         role: 'Admin'
       }
     });
-    assert.equal(regAdmin.status, 201);
-    adminToken = regAdmin.data.data.token;
-    adminUserId = regAdmin.data.data.user.id;
-    assert.equal(regAdmin.data.data.user.role, 'Admin');
+    assert.equal(promoteAttempt.status, 400);
 
-    // Register Executive user to verify RBAC
-    const execEmail = `exec_e2etest_${Date.now()}@abcconsultants.in`;
-    const regExec = await apiFetch('/api/auth/register', {
+    const createExec = await apiFetch('/api/auth/users', {
       method: 'POST',
+      token: adminToken,
       body: {
         full_name: 'E2E Executive',
         firm_name: 'ABC Consultants',
@@ -147,27 +190,55 @@ describe('End-to-End Backend & Checklist Verification', () => {
         role: 'Executive'
       }
     });
-    assert.equal(regExec.status, 201);
-    execToken = regExec.data.data.token;
-    execUserId = regExec.data.data.user.id;
-    assert.equal(regExec.data.data.user.role, 'Executive');
+    assert.equal(createExec.status, 201);
+    execUserId = createExec.data.data.id;
+    assert.equal(createExec.data.data.role, 'Executive');
 
-    // Executive cannot list users (403 RBAC)
+    const execLogin = await apiFetch('/api/auth/login', {
+      method: 'POST',
+      body: { email: execEmail, password: 'Password123' }
+    });
+    assert.equal(execLogin.status, 200);
+    execToken = execLogin.data.data.token;
+
+    // Single-Admin invariant: cannot promote Executive to Admin or downgrade Admin
+    const patchPromote = await apiFetch(`/api/auth/users/${execUserId}`, {
+      method: 'PATCH',
+      token: adminToken,
+      body: { role: 'Admin' }
+    });
+    assert.equal(patchPromote.status, 400);
+
+    const patchDemote = await apiFetch(`/api/auth/users/${adminUserId}`, {
+      method: 'PATCH',
+      token: adminToken,
+      body: { role: 'Executive' }
+    });
+    assert.equal(patchDemote.status, 400);
+
+    // Executive cannot list users or auth logs (403 RBAC)
     const execListUsers = await apiFetch('/api/auth/users', { token: execToken });
     assert.equal(execListUsers.status, 403);
+    const execLogs = await apiFetch('/api/auth/logs', { token: execToken });
+    assert.equal(execLogs.status, 403);
 
-    // Forgot & Reset Password flow
+    // Forgot & Reset Password flow: response must NOT leak resetCode or email existence
     const forgot = await apiFetch('/api/auth/forgot-password', {
       method: 'POST',
       body: { email: adminEmail }
     });
     assert.equal(forgot.status, 200);
-    const resetCode = forgot.data.data.resetCode;
-    assert.ok(resetCode);
+    assert.equal(forgot.data.data.resetCode, undefined);
+
+    const [[resetRow]] = await db.query(
+      'SELECT reset_token FROM password_resets WHERE email = ? AND is_used = FALSE ORDER BY id DESC LIMIT 1',
+      [adminEmail.toLowerCase()]
+    );
+    assert.ok(resetRow?.reset_token);
 
     const reset = await apiFetch('/api/auth/reset-password', {
       method: 'POST',
-      body: { email: adminEmail, reset_code: resetCode, new_password: 'NewPassword123' }
+      body: { email: adminEmail, reset_code: resetRow.reset_token, new_password: 'NewPassword123' }
     });
     assert.equal(reset.status, 200);
 
@@ -178,7 +249,7 @@ describe('End-to-End Backend & Checklist Verification', () => {
     assert.equal(loginNew.status, 200);
     adminToken = loginNew.data.data.token;
 
-    // Update Admin profile
+    // Update Admin profile & verify persisted settings endpoint
     const updProfile = await apiFetch('/api/auth/profile', {
       method: 'PUT',
       token: adminToken,
@@ -186,6 +257,10 @@ describe('End-to-End Backend & Checklist Verification', () => {
     });
     assert.equal(updProfile.status, 200);
     assert.equal(updProfile.data.data.user.fullName, 'E2E Admin Updated');
+
+    const getSettings = await apiFetch('/api/auth/settings', { token: adminToken });
+    assert.equal(getSettings.status, 200);
+    assert.equal(typeof getSettings.data.data.wa_require_otp, 'boolean');
   });
 
   it('13.2 & 13.6: Customer CRUD, Dashboard & Activity History', async () => {
@@ -233,7 +308,19 @@ describe('End-to-End Backend & Checklist Verification', () => {
     assert.equal(execDel.status, 403);
   });
 
-  it('13.3-13.5 & 7.x & 8.9: PDF Upload, Text Extraction, Versioning, Re-index & Signed Download', async () => {
+  it('13.3-13.5 & 7.x & 8.9: PDF Magic Bytes, Text Extraction, Versioning, Re-index & Signed Download', async () => {
+    // Reject spoofed non-PDF binary even with .pdf extension
+    const fakeFd = new FormData();
+    fakeFd.append('file', new Blob([Buffer.from('NOT_A_PDF_SCRIPT')], { type: 'application/pdf' }), 'spoof.pdf');
+    fakeFd.append('customer_id', String(customerId));
+    const fakeUpload = await apiFetch('/api/documents', {
+      method: 'POST',
+      token: adminToken,
+      body: fakeFd,
+      isFormData: true
+    });
+    assert.equal(fakeUpload.status, 400);
+
     const pdf1 = createMinimalPdfBuffer('GST Certificate Registration 27AABCM1234F1Z5 v1');
     const fd1 = new FormData();
     fd1.append('file', new Blob([pdf1], { type: 'application/pdf' }), 'gst_cert_v1.pdf');
@@ -420,5 +507,20 @@ describe('End-to-End Backend & Checklist Verification', () => {
     const logs = await apiFetch('/api/auth/logs', { token: adminToken });
     assert.equal(logs.status, 200);
     assert.ok(logs.data.data.length >= 1);
+
+    // OTP attempt lockout check (5 wrong tries invalidate the OTP)
+    const testMobile = `91999000${String(Date.now()).slice(-4)}`;
+    await AuthService.generateAndStoreOtp(testMobile);
+    for (let i = 0; i < 5; i += 1) {
+      const ok = await AuthService.verifyOtp(testMobile, '000000');
+      assert.equal(ok, false);
+    }
+    const [otpRows] = await db.query(
+      'SELECT is_used, failed_attempts FROM otp_verifications WHERE mobile_number = ? ORDER BY id DESC LIMIT 1',
+      [testMobile]
+    );
+    assert.equal(Boolean(otpRows[0]?.is_used), true);
+    assert.equal(Number(otpRows[0]?.failed_attempts), 5);
+    await db.query('DELETE FROM otp_verifications WHERE mobile_number = ?', [testMobile]).catch(() => {});
   });
 });

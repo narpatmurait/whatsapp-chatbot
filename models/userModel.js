@@ -28,7 +28,12 @@ const UserModel = {
     return rows;
   },
 
-  async create({ full_name, firm_name, email, password_hash, role = 'Admin' }) {
+  async countAdmins() {
+    const [rows] = await db.query("SELECT COUNT(*) AS cnt FROM users WHERE role = 'Admin'");
+    return Number(rows[0]?.cnt || 0);
+  },
+
+  async create({ full_name, firm_name, email, password_hash, role = 'Executive' }) {
     const [result] = await db.query(
       `INSERT INTO users (full_name, firm_name, email, password_hash, role, status)
        VALUES (?, ?, ?, ?, ?, 'Active')`,

@@ -1,9 +1,24 @@
 const fs = require('fs');
 const path = require('path');
+const AuthLogModel = require('../models/authLogModel');
 const DocumentModel = require('../models/documentModel');
 const CustomerModel = require('../models/customerModel');
 const NotificationService = require('../services/notificationService');
 const PdfExtractorService = require('../services/pdfExtractorService');
+
+const UPLOADS_ROOT = path.resolve(__dirname, '..', 'uploads');
+
+function hasPdfMagicHeader(filePath) {
+  try {
+    const fd = fs.openSync(filePath, 'r');
+    const buf = Buffer.alloc(5);
+    const bytesRead = fs.readSync(fd, buf, 0, 5, 0);
+    fs.closeSync(fd);
+    return bytesRead === 5 && buf.toString('ascii') === '%PDF-';
+  } catch {
+    return false;
+  }
+}
 
 const DocumentController = {
   async list(req, res, next) {
@@ -36,6 +51,14 @@ const DocumentController = {
     try {
       if (!req.file) {
         return res.status(400).json({ success: false, message: 'PDF file is required (field: file)' });
+      }
+
+      if (!hasPdfMagicHeader(req.file.path)) {
+        fs.unlink(req.file.path, () => {});
+        return res.status(400).json({
+          success: false,
+          message: 'Uploaded file is not a valid PDF binary (missing %PDF- signature).'
+        });
       }
 
       const customer = await CustomerModel.findById(req.body.customer_id);
@@ -75,6 +98,9 @@ const DocumentController = {
 
       return res.status(201).json({ success: true, data: doc });
     } catch (err) {
+      if (req.file?.path) {
+        fs.unlink(req.file.path, () => {});
+      }
       await NotificationService.notifyAdmin({
         customerId: req.body.customer_id || null,
         eventType: 'DOCUMENT_UPLOAD_FAILED',
@@ -92,16 +118,43 @@ const DocumentController = {
         return res.status(404).json({ success: false, message: 'Document not found' });
       }
 
-      if (req.downloadGrant?.customerId && Number(req.downloadGrant.customerId) !== Number(doc.customer_id)) {
-        return res.status(403).json({ success: false, message: 'Signed link does not match document owner' });
+      if (req.downloadGrant) {
+        if (
+          req.downloadGrant.customerId &&
+          Number(req.downloadGrant.customerId) !== Number(doc.customer_id)
+        ) {
+          return res.status(403).json({ success: false, message: 'Signed link does not match document owner' });
+        }
+
+        const owner = await CustomerModel.findById(doc.customer_id);
+        if (!owner || owner.status !== 'Active') {
+          return res.status(403).json({
+            success: false,
+            message: 'Document access revoked because customer account is inactive'
+          });
+        }
       }
 
       const absolutePath = path.resolve(doc.file_path);
+      if (!absolutePath.startsWith(UPLOADS_ROOT)) {
+        return res.status(403).json({ success: false, message: 'Invalid storage file path' });
+      }
       if (!fs.existsSync(absolutePath)) {
         return res.status(404).json({ success: false, message: 'PDF file missing from storage' });
       }
 
       await CustomerModel.touchLastDownload(doc.customer_id);
+      await AuthLogModel.create({
+        actor_type: req.user ? 'admin' : 'customer',
+        actor_identifier: req.user ? req.user.email : `cust:${doc.customer_id}`,
+        user_id: req.user?.id || null,
+        customer_id: doc.customer_id,
+        action: 'DOCUMENT_DOWNLOAD',
+        status: 'success',
+        ip_address: req.headers['x-forwarded-for']?.split(',')[0]?.trim() || req.ip || null,
+        details: `Downloaded "${doc.document_name}" (v${doc.version})`
+      }).catch(() => {});
+
       return res.download(absolutePath, doc.file_name);
     } catch (err) {
       return next(err);

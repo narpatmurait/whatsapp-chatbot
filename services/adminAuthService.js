@@ -133,7 +133,18 @@ function verifyDownloadToken(token, documentId) {
 }
 
 function generateResetCode() {
-  return String(crypto.randomInt(100000, 999999));
+  return String(crypto.randomInt(100000, 1000000));
+}
+
+function validatePasswordStrength(password) {
+  const str = String(password || '');
+  if (str.length < 8) {
+    return 'Password must be at least 8 characters long.';
+  }
+  if (!/[A-Za-z]/.test(str) || !/[0-9]/.test(str)) {
+    return 'Password must include at least one letter and one number.';
+  }
+  return null;
 }
 
 module.exports = {
@@ -145,5 +156,6 @@ module.exports = {
   verifyToken,
   signDownloadToken,
   verifyDownloadToken,
-  generateResetCode
+  generateResetCode,
+  validatePasswordStrength
 };

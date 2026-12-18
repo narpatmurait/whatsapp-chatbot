@@ -1,11 +1,19 @@
+const crypto = require('crypto');
 const env = require('../config/env');
 const AuthLogModel = require('../models/authLogModel');
 const CustomerModel = require('../models/customerModel');
 const OtpModel = require('../models/otpModel');
+const SettingsModel = require('../models/settingsModel');
 const NotificationService = require('./notificationService');
 
 const AuthService = {
   async verifyCustomerByMobile(mobileNumber) {
+    const settings = await SettingsModel.getAll().catch(() => ({
+      wa_mobile_verify: true,
+      wa_require_otp: env.auth.requireOtp,
+      wa_active_only: true
+    }));
+
     const customer = await CustomerModel.findByMobile(mobileNumber);
 
     if (!customer) {
@@ -29,7 +37,8 @@ const AuthService = {
       };
     }
 
-    if (customer.status !== 'Active') {
+    const enforceActive = settings.wa_active_only !== false;
+    if (enforceActive && customer.status !== 'Active') {
       await AuthLogModel.create({
         actor_type: 'customer',
         actor_identifier: mobileNumber,
@@ -64,13 +73,13 @@ const AuthService = {
 
     return {
       authenticated: true,
-      requiresOtp: env.auth.requireOtp,
+      requiresOtp: Boolean(settings.wa_require_otp ?? env.auth.requireOtp),
       customer
     };
   },
 
   async generateAndStoreOtp(mobileNumber) {
-    const otpCode = String(Math.floor(100000 + Math.random() * 900000));
+    const otpCode = String(crypto.randomInt(100000, 1000000));
     await OtpModel.create(mobileNumber, otpCode, env.auth.otpExpiryMinutes);
     return otpCode;
   },
@@ -83,7 +92,7 @@ const AuthService = {
       customer_id: customerId,
       action: 'WHATSAPP_OTP_VERIFY',
       status: valid ? 'success' : 'failed',
-      details: valid ? 'OTP verified' : 'Invalid or expired OTP'
+      details: valid ? 'OTP verified' : 'Invalid, expired, or locked OTP'
     }).catch(() => {});
     return valid;
   }

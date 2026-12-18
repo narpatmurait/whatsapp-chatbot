@@ -20,8 +20,8 @@ router.post(
   requireFields(['customer_id']),
   DocumentController.upload
 );
-router.post('/:id/reindex', requireAuth, DocumentController.reindex);
-router.put('/:id', requireAuth, DocumentController.update);
+router.post('/:id/reindex', requireAuth, requireRole('Admin'), DocumentController.reindex);
+router.put('/:id', requireAuth, requireRole('Admin'), DocumentController.update);
 router.delete('/:id', requireAuth, requireRole('Admin'), DocumentController.remove);
 
 module.exports = router;

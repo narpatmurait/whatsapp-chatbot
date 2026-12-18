@@ -1,6 +1,31 @@
+const crypto = require('crypto');
 const env = require('../config/env');
 const ConversationModel = require('../models/conversationModel');
 const ChatbotService = require('../services/chatbotService');
+
+function verifyMetaSignature(req) {
+  const secret = env.whatsapp.appSecret;
+  if (!secret) {
+    // Mandatory in production; skipped only in local demo dev when no app secret configured
+    return env.nodeEnv !== 'production';
+  }
+
+  const signatureHeader = String(req.headers['x-hub-signature-256'] || '').trim();
+  if (!signatureHeader.startsWith('sha256=')) {
+    return false;
+  }
+
+  const rawPayload = req.rawBody || Buffer.from(JSON.stringify(req.body || {}));
+  const expected =
+    'sha256=' + crypto.createHmac('sha256', secret).update(rawPayload).digest('hex');
+
+  const providedBuf = Buffer.from(signatureHeader);
+  const expectedBuf = Buffer.from(expected);
+  if (providedBuf.length !== expectedBuf.length) {
+    return false;
+  }
+  return crypto.timingSafeEqual(providedBuf, expectedBuf);
+}
 
 const ChatbotController = {
   verifyWebhook(req, res) {
@@ -16,6 +41,13 @@ const ChatbotController = {
 
   async receiveWebhook(req, res, next) {
     try {
+      if (!verifyMetaSignature(req)) {
+        return res.status(401).json({
+          success: false,
+          message: 'Invalid or missing X-Hub-Signature-256 webhook signature'
+        });
+      }
+
       const entry = req.body.entry?.[0];
       const change = entry?.changes?.[0]?.value;
 

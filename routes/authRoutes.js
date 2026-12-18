@@ -5,6 +5,7 @@ const { requireFields } = require('../middlewares/validateMiddleware');
 
 const router = express.Router();
 
+router.get('/status', AuthController.status);
 router.post('/register', requireFields(['full_name', 'email', 'password']), AuthController.register);
 router.post('/login', requireFields(['email', 'password']), AuthController.login);
 router.post('/forgot-password', requireFields(['email']), AuthController.forgotPassword);
@@ -24,7 +25,17 @@ router.put(
 );
 
 router.get('/users', requireAuth, requireRole('Admin'), AuthController.listUsers);
+router.post(
+  '/users',
+  requireAuth,
+  requireRole('Admin'),
+  requireFields(['full_name', 'email', 'password']),
+  AuthController.createStaffUser
+);
 router.patch('/users/:id', requireAuth, requireRole('Admin'), AuthController.updateUserRoleAndStatus);
-router.get('/logs', requireAuth, AuthController.listAuthLogs);
+router.get('/logs', requireAuth, requireRole('Admin'), AuthController.listAuthLogs);
+
+router.get('/settings', requireAuth, AuthController.getSettings);
+router.put('/settings', requireAuth, requireRole('Admin'), AuthController.updateSettings);
 
 module.exports = router;

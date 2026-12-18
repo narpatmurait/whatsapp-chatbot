@@ -1,3 +1,5 @@
+const env = require('../config/env');
+
 function notFoundHandler(req, res) {
   res.status(404).json({
     success: false,
@@ -8,9 +10,13 @@ function notFoundHandler(req, res) {
 // eslint-disable-next-line no-unused-vars
 function errorHandler(err, _req, res, _next) {
   const statusCode = err.statusCode || 500;
+  const message =
+    env.nodeEnv === 'production' && statusCode >= 500
+      ? 'Internal Server Error'
+      : err.message || 'Internal Server Error';
   res.status(statusCode).json({
     success: false,
-    message: err.message || 'Internal Server Error'
+    message
   });
 }
 
