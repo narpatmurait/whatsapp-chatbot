@@ -459,6 +459,57 @@ describe('End-to-End Backend & Checklist Verification', () => {
     const unauthDl = await apiFetch(`/api/documents/${docV2Id}/download`);
     assert.equal(unauthDl.status, 401);
 
+    // Edit document metadata (must preserve extracted_text & Indexed status)
+    const editDoc = await apiFetch(`/api/documents/${docV1Id}`, {
+      method: 'PUT',
+      token: adminToken,
+      body: {
+        document_name: 'GST Certificate Updated',
+        remarks: 'Verified E2E metadata edit',
+        version: '1.1',
+        status: 'Available'
+      }
+    });
+    assert.equal(editDoc.status, 200);
+    assert.equal(editDoc.data.data.document_name, 'GST Certificate Updated');
+    assert.equal(editDoc.data.data.ai_index_status, 'Indexed');
+    assert.ok(editDoc.data.data.extracted_text.includes('27AABCM1234F1Z5'));
+
+    // Invalid Google Drive link must return 400
+    const badDriveLink = await apiFetch('/api/documents', {
+      method: 'POST',
+      token: adminToken,
+      body: { customer_id: customerId, drive_url: 'https://example.com/not-a-drive-link' }
+    });
+    assert.equal(badDriveLink.status, 400);
+
+    // Upload disposable PDF and verify RBAC + Delete
+    const tempPdf = createMinimalPdfBuffer('Disposable Delete Test PDF');
+    const fdTemp = new FormData();
+    fdTemp.append('file', new Blob([tempPdf], { type: 'application/pdf' }), 'temp_delete.pdf');
+    fdTemp.append('customer_id', String(customerId));
+    fdTemp.append('document_name', 'Disposable Temp PDF');
+    const upTemp = await apiFetch('/api/documents', {
+      method: 'POST',
+      token: adminToken,
+      body: fdTemp,
+      isFormData: true
+    });
+    assert.equal(upTemp.status, 201);
+    const tempDocId = upTemp.data.data.id;
+
+    const execDocDel = await apiFetch(`/api/documents/${tempDocId}`, {
+      method: 'DELETE',
+      token: execToken
+    });
+    assert.equal(execDocDel.status, 403);
+
+    const adminDocDel = await apiFetch(`/api/documents/${tempDocId}`, {
+      method: 'DELETE',
+      token: adminToken
+    });
+    assert.equal(adminDocDel.status, 200);
+
     // Authenticated download succeeds
     const authDl = await apiFetch(`/api/documents/${docV2Id}/download`, { token: adminToken });
     assert.equal(authDl.status, 200);
@@ -584,6 +635,7 @@ describe('End-to-End Backend & Checklist Verification', () => {
     });
     assert.equal(expCheck.status, 200);
     assert.ok(expCheck.data.data.scannedCount >= 1);
+    assert.ok(expCheck.data.data.sentCount >= 1);
 
     const filing = await apiFetch('/api/notifications/filing-completed', {
       method: 'POST',

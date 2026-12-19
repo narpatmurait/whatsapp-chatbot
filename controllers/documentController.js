@@ -284,18 +284,27 @@ const DocumentController = {
       }
 
       let extracted = { text: existing.extracted_text, status: existing.ai_index_status };
-      if (existing.source_type === 'google_drive' && existing.drive_file_id) {
-        const buf = await GoogleDriveService.downloadFileBuffer(existing.drive_file_id).catch(() => null);
-        if (buf) extracted = await PdfExtractorService.extractFromBuffer(buf);
-      } else {
-        extracted = await PdfExtractorService.extractFromFile(existing.file_path);
+      if (!existing.extracted_text) {
+        if (existing.source_type === 'google_drive' && existing.drive_file_id) {
+          const buf = await GoogleDriveService.downloadFileBuffer(existing.drive_file_id).catch(() => null);
+          if (buf) extracted = await PdfExtractorService.extractFromBuffer(buf);
+        } else if (existing.file_path && fs.existsSync(path.resolve(existing.file_path))) {
+          extracted = await PdfExtractorService.extractFromFile(existing.file_path);
+        }
       }
+
+      const nextStatus =
+        extracted.status === 'Indexed'
+          ? 'Indexed'
+          : existing.extracted_text
+            ? existing.ai_index_status
+            : extracted.status;
 
       const updated = await DocumentModel.update(req.params.id, {
         ...req.body,
         extracted_text: extracted.text || existing.extracted_text,
-        ai_index_status: extracted.status,
-        indexed_at: new Date()
+        ai_index_status: nextStatus,
+        indexed_at: extracted.text && !existing.extracted_text ? new Date() : existing.indexed_at
       });
 
       return res.json({ success: true, data: updated });
