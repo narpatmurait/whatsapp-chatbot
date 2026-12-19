@@ -10,5 +10,6 @@ router.use(requireAuth);
 router.get('/', ConversationController.list);
 router.get('/:id', ConversationController.getById);
 router.post('/:id/satisfaction', requireFields(['rating']), ConversationController.rateSatisfaction);
+router.post('/:id/resolve', ConversationController.resolveHandover);
 
 module.exports = router;

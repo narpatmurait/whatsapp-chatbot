@@ -138,6 +138,14 @@ const ConversationModel = {
 
   async setSatisfaction(id, rating) {
     await db.query('UPDATE conversations SET satisfaction_rating = ? WHERE id = ?', [rating, id]);
+  },
+
+  async resolveEscalation(id) {
+    const [result] = await db.query(
+      "UPDATE conversations SET escalated_to_human = FALSE, current_menu_state = 'MAIN_MENU', last_message_at = NOW() WHERE id = ?",
+      [id]
+    );
+    return result.affectedRows > 0;
   }
 };
 

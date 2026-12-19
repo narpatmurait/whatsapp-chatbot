@@ -11,6 +11,19 @@ const GoogleDriveService = require('./googleDriveService');
 const WhatsAppService = require('./whatsappService');
 const NotificationService = require('./notificationService');
 
+const CUSTOMER_CATEGORY_LABELS = {
+  'Tax Documents': 'GST & Tax Documents',
+  'Audit Documents': 'Audit Documents',
+  Compliance: 'Compliance Documents',
+  Financial: 'Financial & Income Tax Documents',
+  Others: 'Company Documents'
+};
+
+function getCustomerCategoryLabel(category, overrideLabel = null) {
+  if (overrideLabel) return overrideLabel;
+  return CUSTOMER_CATEGORY_LABELS[category] || category;
+}
+
 function buildMainMenu(customerName = 'there') {
   return [
     `Hello ${customerName} 👋`,
@@ -108,7 +121,33 @@ const ChatbotService = {
       return { conversation_id: conversation.id, reply, authenticated: false };
     }
 
+    const isExecutiveRequest =
+      lower === '6' ||
+      lower === '6. talk to executive' ||
+      lower.includes('talk to executive') ||
+      lower.includes('human') ||
+      lower.includes('support');
+
     if (authCheck.requiresOtp && !conversation.is_authenticated) {
+      if (isExecutiveRequest) {
+        await ConversationModel.updateState(conversation.id, {
+          escalated_to_human: true,
+          current_menu_state: 'HUMAN_HANDOFF'
+        });
+        await NotificationService.notifyAdmin({
+          customerId: customer.id,
+          eventType: 'HUMAN_SUPPORT',
+          title: 'Human Support Requested',
+          message: `${customer.name} (${mobileNumber}) requested to talk to an executive.`
+        });
+        const reply = 'I have notified our executive team. Someone from ABC Consultants will reach out to you shortly!';
+        await this.recordAndSendReply(conversation.id, mobileNumber, reply, {
+          intent: 'HUMAN_SUPPORT',
+          startTime
+        });
+        return { conversation_id: conversation.id, reply, escalated: true };
+      }
+
       if (conversation.current_menu_state === 'AWAITING_OTP' && /^\d{6}$/.test(trimmed)) {
         const valid = await AuthService.verifyOtp(mobileNumber, trimmed, customer.id);
         if (valid) {
@@ -146,7 +185,7 @@ const ChatbotService = {
       await ConversationModel.updateState(conversation.id, { is_authenticated: true });
     }
 
-    if (['hi', 'hello', 'hey', 'menu', 'start'].includes(lower)) {
+    if (['hi', 'hello', 'hey', 'menu', 'main menu', 'start', 'back', '0'].includes(lower)) {
       await ConversationModel.updateState(conversation.id, { current_menu_state: 'MAIN_MENU' });
       const reply = buildMainMenu(customer.name);
       await this.recordAndSendReply(conversation.id, mobileNumber, reply, {
@@ -156,12 +195,7 @@ const ChatbotService = {
       return { conversation_id: conversation.id, reply };
     }
 
-    if (
-      lower === '6' ||
-      lower.includes('talk to executive') ||
-      lower.includes('human') ||
-      lower.includes('support')
-    ) {
+    if (isExecutiveRequest) {
       await ConversationModel.updateState(conversation.id, {
         escalated_to_human: true,
         current_menu_state: 'HUMAN_HANDOFF'
@@ -183,16 +217,34 @@ const ChatbotService = {
     if (conversation.current_menu_state === 'GST_MENU') {
       const gstMap = {
         '1': 'GST Certificate',
+        '1. gst certificate': 'GST Certificate',
+        'gst certificate': 'GST Certificate',
         '2': 'GSTR-1',
+        '2. gstr-1': 'GSTR-1',
+        'gstr-1': 'GSTR-1',
         '3': 'GSTR-3B',
+        '3. gstr-3b': 'GSTR-3B',
+        'gstr-3b': 'GSTR-3B',
         '4': 'GSTR-9',
-        '5': 'ALL_GST'
+        '4. gstr-9': 'GSTR-9',
+        'gstr-9': 'GSTR-9',
+        '5': 'ALL_GST',
+        '5. all gst documents': 'ALL_GST',
+        '5. all gst docs': 'ALL_GST',
+        'all gst documents': 'ALL_GST',
+        'all gst docs': 'ALL_GST'
       };
       const choice = gstMap[lower];
       if (choice) {
         await ConversationModel.updateState(conversation.id, { current_menu_state: 'MAIN_MENU' });
         if (choice === 'ALL_GST') {
-          return this.sendCategoryDocuments(conversation, customer, 'Tax Documents', startTime);
+          return this.sendCategoryDocuments(
+            conversation,
+            customer,
+            'Tax Documents',
+            startTime,
+            'GST Documents'
+          );
         }
         return this.sendMatchingDocument(conversation, customer, {
           category: 'Tax Documents',
@@ -206,14 +258,33 @@ const ChatbotService = {
     if (conversation.current_menu_state === 'AUDIT_MENU') {
       const auditMap = {
         '1': 'Audit Report',
+        '1. audit report': 'Audit Report',
+        'audit report': 'Audit Report',
         '2': 'Balance Sheet',
+        '2. balance sheet': 'Balance Sheet',
+        'balance sheet': 'Balance Sheet',
         '3': 'Profit & Loss',
+        '3. profit & loss': 'Profit & Loss',
+        'profit & loss': 'Profit & Loss',
         '4': 'Cash Flow',
-        '5': 'Audit'
+        '4. cash flow': 'Cash Flow',
+        'cash flow': 'Cash Flow',
+        '5': 'ALL_AUDIT',
+        '5. financial statements': 'ALL_AUDIT',
+        'financial statements': 'ALL_AUDIT'
       };
       const choice = auditMap[lower];
       if (choice) {
         await ConversationModel.updateState(conversation.id, { current_menu_state: 'MAIN_MENU' });
+        if (choice === 'ALL_AUDIT') {
+          return this.sendCategoryDocuments(
+            conversation,
+            customer,
+            'Audit Documents',
+            startTime,
+            'Audit & Financial Statements'
+          );
+        }
         return this.sendMatchingDocument(conversation, customer, {
           category: 'Audit Documents',
           query: choice,
@@ -224,16 +295,15 @@ const ChatbotService = {
     }
 
     // Explicit named menu triggers work from any state (MAIN_MENU, HUMAN_HANDOFF, or switching submenus);
-    // bare numeric shortcuts ('1'..'5') work in MAIN_MENU or HUMAN_HANDOFF when not already inside a submenu.
-    const allowNumericMenu =
-      conversation.current_menu_state === 'MAIN_MENU' ||
-      conversation.current_menu_state === 'HUMAN_HANDOFF';
+    // bare numeric shortcuts ('1'..'5') work in any state outside GST_MENU / AUDIT_MENU.
+    const inSubMenu =
+      conversation.current_menu_state === 'GST_MENU' ||
+      conversation.current_menu_state === 'AUDIT_MENU';
+    const allowNumericMenu = !inSubMenu;
 
     if (
       (allowNumericMenu && lower === '1') ||
-      lower === '1. gst documents' ||
-      lower === 'gst documents' ||
-      lower === 'gst'
+      ['1. gst documents', '1. gst', 'gst documents', 'gst docs', 'gst'].includes(lower)
     ) {
       await ConversationModel.updateState(conversation.id, { current_menu_state: 'GST_MENU' });
       const reply = buildGstMenu();
@@ -246,9 +316,7 @@ const ChatbotService = {
 
     if (
       (allowNumericMenu && lower === '2') ||
-      lower === '2. audit documents' ||
-      lower === 'audit documents' ||
-      lower === 'audit'
+      ['2. audit documents', '2. audit', 'audit documents', 'audit docs', 'audit'].includes(lower)
     ) {
       await ConversationModel.updateState(conversation.id, { current_menu_state: 'AUDIT_MENU' });
       const reply = buildAuditMenu();
@@ -261,8 +329,7 @@ const ChatbotService = {
 
     if (
       (allowNumericMenu && lower === '3') ||
-      lower === '3. income tax' ||
-      lower === 'income tax'
+      ['3. income tax', 'income tax', '3. itr', 'itr'].includes(lower)
     ) {
       await ConversationModel.updateState(conversation.id, { current_menu_state: 'MAIN_MENU' });
       return this.sendMatchingDocument(conversation, customer, {
@@ -275,27 +342,38 @@ const ChatbotService = {
 
     if (
       (allowNumericMenu && lower === '4') ||
-      lower === '4. company documents' ||
-      lower === 'company documents'
+      ['4. company documents', '4. company docs', 'company documents', 'company docs'].includes(lower)
     ) {
       await ConversationModel.updateState(conversation.id, { current_menu_state: 'MAIN_MENU' });
-      return this.sendCategoryDocuments(conversation, customer, 'Others', startTime);
+      return this.sendCategoryDocuments(
+        conversation,
+        customer,
+        'Others',
+        startTime,
+        'Company Documents'
+      );
     }
 
     if (
       (allowNumericMenu && lower === '5') ||
-      lower === '5. compliance' ||
-      lower === '5. compliance documents' ||
-      lower === 'compliance' ||
-      lower === 'compliance documents'
+      ['5. compliance', '5. compliance documents', 'compliance', 'compliance documents'].includes(lower)
     ) {
       await ConversationModel.updateState(conversation.id, { current_menu_state: 'MAIN_MENU' });
-      return this.sendCategoryDocuments(conversation, customer, 'Compliance', startTime);
+      return this.sendCategoryDocuments(
+        conversation,
+        customer,
+        'Compliance',
+        startTime,
+        'Compliance Documents'
+      );
     }
 
     const aiResult = await AiSearchService.analyzeQuery(trimmed, customer.id);
 
     if (aiResult.intent === 'SERVICES_MENU') {
+      if (inSubMenu) {
+        await ConversationModel.updateState(conversation.id, { current_menu_state: 'MAIN_MENU' });
+      }
       const services = await ServiceModel.findAll({ status: 'Active' });
       const list = services.map((s) => `✔ ${s.service_name}`).join('\n');
       const reply = `We provide:\n\n${list}\n\nReply with the service name to know more.`;
@@ -308,6 +386,9 @@ const ChatbotService = {
     }
 
     if (aiResult.intent === 'SERVICE_INFO' && aiResult.service) {
+      if (inSubMenu) {
+        await ConversationModel.updateState(conversation.id, { current_menu_state: 'MAIN_MENU' });
+      }
       const reply = formatServiceDetails(aiResult.service);
       await this.recordAndSendReply(conversation.id, mobileNumber, reply, {
         intent: 'SERVICE_INFO',
@@ -318,6 +399,9 @@ const ChatbotService = {
     }
 
     if (aiResult.intent === 'DOCUMENT_REQUEST') {
+      if (inSubMenu) {
+        await ConversationModel.updateState(conversation.id, { current_menu_state: 'MAIN_MENU' });
+      }
       return this.sendMatchingDocument(conversation, customer, {
         category: aiResult.category,
         query: aiResult.subType || trimmed,
@@ -431,7 +515,14 @@ const ChatbotService = {
     };
   },
 
-  async sendCategoryDocuments(conversation, customer, category, startTime) {
+  async sendCategoryDocuments(
+    conversation,
+    customer,
+    category,
+    startTime,
+    displayCategory = null
+  ) {
+    const categoryLabel = getCustomerCategoryLabel(category, displayCategory);
     let docs = await DocumentModel.findForCustomerSearch(customer.id, { category });
     if (!docs.length && customer.drive_folder_id && GoogleDriveService.isConfigured()) {
       await GoogleDriveService.syncCustomerFolder(customer).catch(() => {});
@@ -442,9 +533,9 @@ const ChatbotService = {
         customerId: customer.id,
         eventType: 'UNAVAILABLE_DOCUMENT',
         title: 'Category Documents Unavailable',
-        message: `${customer.name} requested ${category}, but no documents were found.`
+        message: `${customer.name} requested ${categoryLabel}, but no documents were found.`
       });
-      const reply = `No documents found under ${category} yet. Our team has been notified.`;
+      const reply = `No documents found under ${categoryLabel} yet. Our team has been notified.`;
       await this.recordAndSendReply(conversation.id, customer.mobile_number, reply, {
         intent: 'DOCUMENT_NOT_FOUND',
         startTime,
@@ -456,7 +547,7 @@ const ChatbotService = {
     const lines = docs.map(
       (d, idx) => `${idx + 1}. ${d.document_name} (v${d.version})`
     );
-    const reply = `Here are your ${category}:\n\n${lines.join('\n')}`;
+    const reply = `Here are your ${categoryLabel}:\n\n${lines.join('\n')}`;
     await CustomerModel.touchLastDownload(customer.id);
     await this.recordAndSendReply(conversation.id, customer.mobile_number, reply, {
       intent: 'CATEGORY_DOCUMENTS_SENT',

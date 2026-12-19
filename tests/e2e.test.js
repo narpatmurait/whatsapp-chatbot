@@ -844,4 +844,144 @@ describe('End-to-End Backend & Checklist Verification', () => {
       await db.query('DELETE FROM customers WHERE id = ?', [otpCustId]).catch(() => {});
     }
   });
+
+  it('BUG-02, BUG-15, Unregistered Reply, Handover Resolve & CSAT Rating', async () => {
+    const mobile = `9198700${String(Date.now()).slice(-5)}`;
+    const unregisteredMobile = `9199911${String(Date.now()).slice(-5)}`;
+
+    // 1. Unregistered number reply
+    const unreg = await apiFetch('/api/chatbot/simulate', {
+      method: 'POST',
+      token: adminToken,
+      body: { mobile_number: unregisteredMobile, message: 'Hi' }
+    });
+    assert.equal(unreg.status, 200);
+    assert.equal(unreg.data.data.authenticated, false);
+    assert.ok(unreg.data.data.reply.toLowerCase().includes('not registered'));
+    await db.query('DELETE FROM conversations WHERE whatsapp_number = ?', [unregisteredMobile]).catch(() => {});
+
+    // Create active customer for routing, category labels, handover resolve & CSAT
+    const custRes = await apiFetch('/api/customers', {
+      method: 'POST',
+      token: adminToken,
+      body: {
+        name: 'Inbox Flow Client',
+        company_name: 'Flow Traders',
+        mobile_number: mobile,
+        status: 'Active'
+      }
+    });
+    assert.equal(custRes.status, 201);
+    const custId = custRes.data.data.id;
+
+    try {
+      // 2. BUG-15: Customer-facing category names (never raw 'Others')
+      const companyRes = await apiFetch('/api/chatbot/simulate', {
+        method: 'POST',
+        token: adminToken,
+        body: { mobile_number: mobile, message: '4. Company Documents' }
+      });
+      assert.equal(companyRes.status, 200);
+      assert.ok(companyRes.data.data.reply.includes('Company Documents'));
+      assert.ok(!companyRes.data.data.reply.includes('Others'));
+
+      const complianceRes = await apiFetch('/api/chatbot/simulate', {
+        method: 'POST',
+        token: adminToken,
+        body: { mobile_number: mobile, message: '5. Compliance Documents' }
+      });
+      assert.equal(complianceRes.status, 200);
+      assert.ok(complianceRes.data.data.reply.includes('Compliance Documents'));
+
+      // 3. BUG-02: Consistent menu routing across states
+      const enterGst = await apiFetch('/api/chatbot/simulate', {
+        method: 'POST',
+        token: adminToken,
+        body: { mobile_number: mobile, message: '1' }
+      });
+      assert.ok(enterGst.data.data.reply.includes('Which GST document'));
+
+      // Switch directly from GST_MENU -> AUDIT_MENU
+      const switchAudit = await apiFetch('/api/chatbot/simulate', {
+        method: 'POST',
+        token: adminToken,
+        body: { mobile_number: mobile, message: '2. Audit Documents' }
+      });
+      assert.ok(switchAudit.data.data.reply.includes('Available Audit Documents'));
+
+      // Select '5. Financial Statements' inside AUDIT_MENU -> friendly label & resets to MAIN_MENU
+      const auditAll = await apiFetch('/api/chatbot/simulate', {
+        method: 'POST',
+        token: adminToken,
+        body: { mobile_number: mobile, message: '5. Financial Statements' }
+      });
+      assert.ok(auditAll.data.data.reply.includes('Audit & Financial Statements'));
+
+      // Enter GST_MENU then go back via 'back'
+      await apiFetch('/api/chatbot/simulate', {
+        method: 'POST',
+        token: adminToken,
+        body: { mobile_number: mobile, message: '1' }
+      });
+      const backMenu = await apiFetch('/api/chatbot/simulate', {
+        method: 'POST',
+        token: adminToken,
+        body: { mobile_number: mobile, message: 'back' }
+      });
+      assert.ok(backMenu.data.data.reply.includes('1. GST Documents'));
+
+      // 4. Talk to Executive handover -> numeric '1' still works from HUMAN_HANDOFF -> then Resolve
+      const escalate = await apiFetch('/api/chatbot/simulate', {
+        method: 'POST',
+        token: adminToken,
+        body: { mobile_number: mobile, message: '6' }
+      });
+      assert.equal(escalate.data.data.escalated, true);
+      const convId = escalate.data.data.conversation_id;
+
+      const gstFromHandoff = await apiFetch('/api/chatbot/simulate', {
+        method: 'POST',
+        token: adminToken,
+        body: { mobile_number: mobile, message: '1' }
+      });
+      assert.ok(gstFromHandoff.data.data.reply.includes('Which GST document'));
+
+      // Resolve handover
+      const resolved = await apiFetch(`/api/conversations/${convId}/resolve`, {
+        method: 'POST',
+        token: adminToken,
+        body: { resolution_note: 'Called customer and shared filing update.' }
+      });
+      assert.equal(resolved.status, 200);
+      assert.equal(Boolean(resolved.data.data.escalated_to_human), false);
+      assert.equal(resolved.data.data.current_menu_state, 'MAIN_MENU');
+      assert.ok(
+        resolved.data.data.messages.some(
+          (m) => m.sender === 'admin' && m.intent === 'EXECUTIVE_RESOLVED'
+        )
+      );
+
+      // 5. CSAT rating (valid 5 + invalid 6)
+      const badRating = await apiFetch(`/api/conversations/${convId}/satisfaction`, {
+        method: 'POST',
+        token: adminToken,
+        body: { rating: 6 }
+      });
+      assert.equal(badRating.status, 400);
+
+      const goodRating = await apiFetch(`/api/conversations/${convId}/satisfaction`, {
+        method: 'POST',
+        token: adminToken,
+        body: { rating: 5 }
+      });
+      assert.equal(goodRating.status, 200);
+
+      const afterConv = await apiFetch(`/api/conversations/${convId}`, { token: adminToken });
+      assert.equal(Number(afterConv.data.data.satisfaction_rating), 5);
+    } finally {
+      await db.query('DELETE FROM notifications WHERE customer_id = ?', [custId]).catch(() => {});
+      await db.query('DELETE FROM conversations WHERE customer_id = ?', [custId]).catch(() => {});
+      await db.query('DELETE FROM customers WHERE id = ?', [custId]).catch(() => {});
+    }
+  });
 });
