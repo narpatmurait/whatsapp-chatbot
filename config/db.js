@@ -71,9 +71,9 @@ if (env.db.isPostgres) {
       let pgSql = convertPlaceholders(trimmed);
       const isInsert = /^INSERT\b/i.test(trimmed);
       const hasReturning = /\bRETURNING\b/i.test(trimmed);
-      const touchesSystemSettings = /\bsystem_settings\b/i.test(trimmed);
+      const skipsReturningId = /\b(system_settings|customer_services)\b/i.test(trimmed);
 
-      if (isInsert && !hasReturning && !touchesSystemSettings) {
+      if (isInsert && !hasReturning && !skipsReturningId) {
         pgSql = `${pgSql.replace(/;\s*$/, '')} RETURNING id`;
       }
 

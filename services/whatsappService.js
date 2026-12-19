@@ -1,6 +1,10 @@
 const crypto = require('crypto');
 const env = require('../config/env');
 
+function toMetaRecipient(to) {
+  return String(to ?? '').replace(/\D/g, '');
+}
+
 const WhatsAppService = {
   async uploadMediaBuffer(buffer, filename = 'document.pdf', mimeType = 'application/pdf') {
     if (
@@ -54,7 +58,7 @@ const WhatsAppService = {
       },
       body: JSON.stringify({
         messaging_product: 'whatsapp',
-        to,
+        to: toMetaRecipient(to),
         type: 'text',
         text: { body: text }
       })
@@ -105,7 +109,7 @@ const WhatsAppService = {
       },
       body: JSON.stringify({
         messaging_product: 'whatsapp',
-        to,
+        to: toMetaRecipient(to),
         type: 'document',
         document: documentPayload
       })

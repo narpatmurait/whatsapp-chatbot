@@ -192,3 +192,11 @@ ALTER TABLE documents ADD COLUMN IF NOT EXISTS drive_file_id VARCHAR(120) NULL;
 ALTER TABLE documents ADD COLUMN IF NOT EXISTS drive_web_link TEXT NULL;
 ALTER TABLE documents ADD COLUMN IF NOT EXISTS drive_modified_at TIMESTAMPTZ NULL;
 CREATE INDEX IF NOT EXISTS idx_documents_drive_file ON documents (drive_file_id);
+
+CREATE TABLE IF NOT EXISTS customer_services (
+  customer_id INTEGER NOT NULL REFERENCES customers(id) ON DELETE CASCADE,
+  service_id INTEGER NOT NULL REFERENCES services(id) ON DELETE CASCADE,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (customer_id, service_id)
+);
+CREATE INDEX IF NOT EXISTS idx_customer_services_customer ON customer_services (customer_id);

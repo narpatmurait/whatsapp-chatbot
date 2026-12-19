@@ -94,7 +94,7 @@ after(async () => {
   if (inactiveCustomerId) {
     await db.query('DELETE FROM conversations WHERE customer_id = ?', [inactiveCustomerId]).catch(() => {});
   }
-  await db.query("DELETE FROM conversations WHERE whatsapp_number LIKE '91999000%'").catch(() => {});
+  await db.query("DELETE FROM conversations WHERE whatsapp_number LIKE '%91999000%'").catch(() => {});
 
   // Clean up only the test records created during this E2E run
   if (customerId) {
@@ -116,7 +116,7 @@ after(async () => {
     await db.query('DELETE FROM users WHERE id = ?', [execUserId]).catch(() => {});
   }
   await db
-    .query("DELETE FROM auth_logs WHERE actor_identifier LIKE '%e2etest%' OR actor_identifier LIKE '91999000%'")
+    .query("DELETE FROM auth_logs WHERE actor_identifier LIKE '%e2etest%' OR actor_identifier LIKE '%91999000%'")
     .catch(() => {});
   await db
     .query("DELETE FROM notifications WHERE message LIKE '%91999000%' OR title LIKE '%E2E%'")
@@ -275,8 +275,26 @@ describe('End-to-End Backend & Checklist Verification', () => {
     assert.equal(typeof getSettings.data.data.wa_require_otp, 'boolean');
   });
 
-  it('13.2 & 13.6: Customer CRUD, Dashboard & Activity History', async () => {
-    const mobile = `91999000${String(Date.now()).slice(-4)}`;
+  it('13.2 & 13.6: Customer CRUD, +91 Normalization, Duplicate Mobile, PAN-GSTIN Match, Per-Customer Services & Activity', async () => {
+    const mobile10 = `999000${String(Date.now()).slice(-4)}`;
+    const mobile = `91${mobile10}`;
+    const expectedNormalized = `+91${mobile10}`;
+
+    // Mismatched PAN vs GSTIN must be rejected (400)
+    const badPanGst = await apiFetch('/api/customers', {
+      method: 'POST',
+      token: adminToken,
+      body: {
+        name: 'Mismatch Test',
+        company_name: 'Mismatch Co',
+        mobile_number: mobile,
+        gst_number: '27AABCM1234F1Z5',
+        pan_number: 'ZZZZZ9999Z',
+        status: 'Active'
+      }
+    });
+    assert.equal(badPanGst.status, 400);
+
     const created = await apiFetch('/api/customers', {
       method: 'POST',
       token: adminToken,
@@ -291,7 +309,21 @@ describe('End-to-End Backend & Checklist Verification', () => {
       }
     });
     assert.equal(created.status, 201);
+    assert.equal(created.data.data.mobile_number, expectedNormalized);
     customerId = created.data.data.id;
+
+    // Duplicate mobile in 10-digit or +91 format must be rejected (409)
+    const dupCreate = await apiFetch('/api/customers', {
+      method: 'POST',
+      token: adminToken,
+      body: {
+        name: 'Duplicate Mobile Test',
+        company_name: 'Dup Co',
+        mobile_number: mobile10,
+        status: 'Active'
+      }
+    });
+    assert.equal(dupCreate.status, 409);
 
     // Inactive customer for unauthorized access test
     const inactiveMobile = `91999000${String(Date.now() + 1).slice(-4)}`;
@@ -308,9 +340,36 @@ describe('End-to-End Backend & Checklist Verification', () => {
     assert.equal(createdInactive.status, 201);
     inactiveCustomerId = createdInactive.data.data.id;
 
+    // Duplicate mobile check on PUT /api/customers/:id must also return 409
+    const dupUpdate = await apiFetch(`/api/customers/${inactiveCustomerId}`, {
+      method: 'PUT',
+      token: adminToken,
+      body: { mobile_number: mobile10 }
+    });
+    assert.equal(dupUpdate.status, 409);
+
+    // Edit customer name + toggle status Active -> Inactive -> Active
+    const toggledOff = await apiFetch(`/api/customers/${customerId}`, {
+      method: 'PUT',
+      token: adminToken,
+      body: { status: 'Inactive' }
+    });
+    assert.equal(toggledOff.status, 200);
+    assert.equal(toggledOff.data.data.status, 'Inactive');
+
+    const editedBack = await apiFetch(`/api/customers/${customerId}`, {
+      method: 'PUT',
+      token: adminToken,
+      body: { name: 'Karan Malhotra Updated', status: 'Active' }
+    });
+    assert.equal(editedBack.status, 200);
+    assert.equal(editedBack.data.data.name, 'Karan Malhotra Updated');
+    assert.equal(editedBack.data.data.status, 'Active');
+
     const dash = await apiFetch(`/api/customers/${customerId}/dashboard`, { token: adminToken });
     assert.equal(dash.status, 200);
     assert.equal(dash.data.data.total_documents, 0);
+    assert.equal(dash.data.data.services_active, 0);
 
     // Executive cannot delete customer (403)
     const execDel = await apiFetch(`/api/customers/${customerId}`, {
@@ -318,6 +377,21 @@ describe('End-to-End Backend & Checklist Verification', () => {
       token: execToken
     });
     assert.equal(execDel.status, 403);
+
+    // Admin can create international (+971 UAE) customer and delete a disposable customer record
+    const uaeMobile = `+97150${String(Date.now() + 9).slice(-7)}`;
+    const tempCust = await apiFetch('/api/customers', {
+      method: 'POST',
+      token: adminToken,
+      body: { name: 'Dubai Client', company_name: 'Dubai Holdings LLC', mobile_number: uaeMobile }
+    });
+    assert.equal(tempCust.status, 201);
+    assert.equal(tempCust.data.data.mobile_number, uaeMobile);
+    const adminDel = await apiFetch(`/api/customers/${tempCust.data.data.id}`, {
+      method: 'DELETE',
+      token: adminToken
+    });
+    assert.equal(adminDel.status, 200);
   });
 
   it('13.3-13.5 & 7.x & 8.9: PDF Magic Bytes, Text Extraction, Versioning, Re-index & Signed Download', async () => {
@@ -397,7 +471,7 @@ describe('End-to-End Backend & Checklist Verification', () => {
     const inactiveRes = await apiFetch(`/api/customers/${inactiveCustomerId}`, { token: adminToken });
     const inactiveMobile = inactiveRes.data.data.mobile_number;
 
-    // Create an active service for FAQ query
+    // Create an active service for FAQ query & verify per-customer service assignment (BUG-25)
     const srv = await apiFetch('/api/services', {
       method: 'POST',
       token: adminToken,
@@ -411,6 +485,19 @@ describe('End-to-End Backend & Checklist Verification', () => {
     });
     assert.equal(srv.status, 201);
     serviceId = srv.data.data.id;
+
+    const assignSrv = await apiFetch(`/api/customers/${customerId}`, {
+      method: 'PUT',
+      token: adminToken,
+      body: { service_ids: [serviceId] }
+    });
+    assert.equal(assignSrv.status, 200);
+
+    const custDashAfter = await apiFetch(`/api/customers/${customerId}/dashboard`, { token: adminToken });
+    assert.equal(custDashAfter.data.data.services_active, 1);
+
+    const otherDash = await apiFetch(`/api/customers/${inactiveCustomerId}/dashboard`, { token: adminToken });
+    assert.equal(otherDash.data.data.services_active, 0);
 
     // Create template
     const tpl = await apiFetch('/api/templates', {
@@ -432,7 +519,7 @@ describe('End-to-End Backend & Checklist Verification', () => {
       token: adminToken,
       body: { mobile_number: mobile, message: 'Hi' }
     });
-    assert.equal(hi.status, 200);
+    assert.equal(hi.status, 200, JSON.stringify(hi.data));
     assert.ok(hi.data.data.reply.includes('1. GST Documents'));
 
     // 2. GST submenu shortcut

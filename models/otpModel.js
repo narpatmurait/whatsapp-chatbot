@@ -1,14 +1,19 @@
 const crypto = require('crypto');
 const db = require('../config/db');
+const { getMobileVariants } = require('../utils/phoneUtils');
 
 const MAX_OTP_ATTEMPTS = 5;
 
 const OtpModel = {
   async create(mobileNumber, otpCode, expiryMinutes = 5) {
-    await db.query(
-      'UPDATE otp_verifications SET is_used = TRUE WHERE mobile_number = ? AND is_used = FALSE',
-      [mobileNumber]
-    );
+    const variants = getMobileVariants(mobileNumber);
+    if (variants.length) {
+      const placeholders = variants.map(() => '?').join(', ');
+      await db.query(
+        `UPDATE otp_verifications SET is_used = TRUE WHERE mobile_number IN (${placeholders}) AND is_used = FALSE`,
+        variants
+      );
+    }
     const expiresAt = new Date(Date.now() + Number(expiryMinutes) * 60000);
     const [result] = await db.query(
       `INSERT INTO otp_verifications (mobile_number, otp_code, expires_at)
@@ -19,11 +24,14 @@ const OtpModel = {
   },
 
   async verify(mobileNumber, otpCode) {
+    const variants = getMobileVariants(mobileNumber);
+    if (!variants.length) return false;
+    const placeholders = variants.map(() => '?').join(', ');
     const [rows] = await db.query(
       `SELECT * FROM otp_verifications
-       WHERE mobile_number = ? AND is_used = FALSE AND expires_at >= NOW()
+       WHERE mobile_number IN (${placeholders}) AND is_used = FALSE AND expires_at >= NOW()
        ORDER BY id DESC LIMIT 1`,
-      [mobileNumber]
+      variants
     );
 
     const record = rows[0];

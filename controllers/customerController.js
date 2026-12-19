@@ -2,6 +2,92 @@ const db = require('../config/db');
 const AuthLogModel = require('../models/authLogModel');
 const CustomerModel = require('../models/customerModel');
 const GoogleDriveService = require('../services/googleDriveService');
+const {
+  normalizePhoneNumber,
+  isValidGstin,
+  isValidPan,
+  isValidEmail,
+  isGstinPanMatch
+} = require('../utils/phoneUtils');
+
+function badRequest(message, field) {
+  const err = new Error(message);
+  err.statusCode = 400;
+  if (field) err.field = field;
+  return err;
+}
+
+function validateAndNormalizeCustomerPayload(body = {}, existing = null) {
+  const payload = { ...body };
+
+  if (payload.name !== undefined) {
+    payload.name = String(payload.name || '').trim();
+    if (payload.name.length < 2) {
+      throw badRequest('Customer name must be at least 2 characters.', 'name');
+    }
+  }
+
+  if (payload.company_name !== undefined) {
+    const trimmedCompany = String(payload.company_name || '').trim();
+    payload.company_name = trimmedCompany || null;
+    if (trimmedCompany && trimmedCompany.length < 2) {
+      throw badRequest('Company name must be at least 2 characters.', 'company_name');
+    }
+  }
+
+  if (payload.mobile_number !== undefined) {
+    const normalized = normalizePhoneNumber(payload.mobile_number);
+    if (!normalized) {
+      throw badRequest(
+        'Enter a valid mobile number with country code (default +91 India).',
+        'mobile_number'
+      );
+    }
+    payload.mobile_number = normalized;
+  }
+
+  if (payload.email !== undefined) {
+    const trimmedEmail = String(payload.email || '').trim();
+    payload.email = trimmedEmail || null;
+    if (trimmedEmail && !isValidEmail(trimmedEmail)) {
+      throw badRequest('Enter a valid email address.', 'email');
+    }
+  }
+
+  if (payload.gst_number !== undefined) {
+    const cleanGst = String(payload.gst_number || '').trim().toUpperCase();
+    payload.gst_number = cleanGst || null;
+    if (cleanGst && !isValidGstin(cleanGst)) {
+      throw badRequest('Enter a valid 15-character GSTIN.', 'gst_number');
+    }
+  }
+
+  if (payload.pan_number !== undefined) {
+    const cleanPan = String(payload.pan_number || '').trim().toUpperCase();
+    payload.pan_number = cleanPan || null;
+    if (cleanPan && !isValidPan(cleanPan)) {
+      throw badRequest('Enter a valid 10-character PAN.', 'pan_number');
+    }
+  }
+
+  const effectiveGst =
+    payload.gst_number !== undefined ? payload.gst_number : existing?.gst_number;
+  const effectivePan =
+    payload.pan_number !== undefined ? payload.pan_number : existing?.pan_number;
+
+  if (effectiveGst && effectivePan && !isGstinPanMatch(effectiveGst, effectivePan)) {
+    throw badRequest(
+      'GSTIN characters 3–12 must match the customer PAN number.',
+      'gst_number'
+    );
+  }
+
+  if (payload.status !== undefined && !['Active', 'Inactive'].includes(payload.status)) {
+    throw badRequest('Account status must be Active or Inactive.', 'status');
+  }
+
+  return payload;
+}
 
 function withParsedDriveFolder(body = {}) {
   const payload = { ...body };
@@ -135,27 +221,56 @@ const CustomerController = {
 
   async create(req, res, next) {
     try {
-      const payload = withParsedDriveFolder(req.body);
+      const payload = validateAndNormalizeCustomerPayload(withParsedDriveFolder(req.body));
+      const existingMobile = await CustomerModel.findDuplicateByMobile(payload.mobile_number);
+      if (existingMobile) {
+        return res.status(409).json({
+          success: false,
+          field: 'mobile_number',
+          message: 'A customer with this mobile number already exists.'
+        });
+      }
       const customer = await CustomerModel.create(payload);
-      res.status(201).json({ success: true, data: customer });
+      return res.status(201).json({ success: true, data: customer });
     } catch (err) {
       if (err.code === 'ER_DUP_ENTRY' || err.code === '23505') {
         err.statusCode = 409;
         err.message = 'Customer with this mobile number or customer_code already exists';
       }
-      next(err);
+      return next(err);
     }
   },
 
   async update(req, res, next) {
     try {
-      const payload = withParsedDriveFolder(req.body);
-      const updated = await CustomerModel.update(req.params.id, payload);
-      if (!updated) {
+      const existing = await CustomerModel.findById(req.params.id);
+      if (!existing) {
         return res.status(404).json({ success: false, message: 'Customer not found' });
       }
+      const payload = validateAndNormalizeCustomerPayload(
+        withParsedDriveFolder(req.body),
+        existing
+      );
+      if (payload.mobile_number) {
+        const existingMobile = await CustomerModel.findDuplicateByMobile(
+          payload.mobile_number,
+          existing.id
+        );
+        if (existingMobile) {
+          return res.status(409).json({
+            success: false,
+            field: 'mobile_number',
+            message: 'A customer with this mobile number already exists.'
+          });
+        }
+      }
+      const updated = await CustomerModel.update(req.params.id, payload);
       return res.json({ success: true, data: updated });
     } catch (err) {
+      if (err.code === 'ER_DUP_ENTRY' || err.code === '23505') {
+        err.statusCode = 409;
+        err.message = 'Customer with this mobile number or customer_code already exists';
+      }
       return next(err);
     }
   },

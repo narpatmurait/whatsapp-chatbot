@@ -1,11 +1,16 @@
 const db = require('../config/db');
+const { getMobileVariants, normalizeIndianMobile } = require('../utils/phoneUtils');
 
 const ConversationModel = {
   async findOrCreateByNumber(whatsappNumber, customerId = null) {
-    const [rows] = await db.query(
-      'SELECT * FROM conversations WHERE whatsapp_number = ? ORDER BY id DESC LIMIT 1',
-      [whatsappNumber]
-    );
+    const variants = getMobileVariants(whatsappNumber);
+    const placeholders = variants.map(() => '?').join(', ');
+    const [rows] = variants.length
+      ? await db.query(
+          `SELECT * FROM conversations WHERE whatsapp_number IN (${placeholders}) ORDER BY id DESC LIMIT 1`,
+          variants
+        )
+      : [[]];
 
     if (rows[0]) {
       if (customerId && !rows[0].customer_id) {
@@ -18,10 +23,11 @@ const ConversationModel = {
       return rows[0];
     }
 
+    const canonicalNumber = normalizeIndianMobile(whatsappNumber) || whatsappNumber;
     const [result] = await db.query(
       `INSERT INTO conversations (customer_id, whatsapp_number, current_menu_state, is_authenticated)
        VALUES (?, ?, 'MAIN_MENU', FALSE)`,
-      [customerId, whatsappNumber]
+      [customerId, canonicalNumber]
     );
 
     const [created] = await db.query('SELECT * FROM conversations WHERE id = ?', [result.insertId]);
