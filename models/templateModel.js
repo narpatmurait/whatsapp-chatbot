@@ -11,6 +11,14 @@ const TemplateModel = {
     return rows[0] || null;
   },
 
+  async findByName(name) {
+    const [rows] = await db.query(
+      'SELECT * FROM whatsapp_templates WHERE LOWER(template_name) = LOWER(?) LIMIT 1',
+      [String(name || '').trim()]
+    );
+    return rows[0] || null;
+  },
+
   async create(data) {
     const [result] = await db.query(
       `INSERT INTO whatsapp_templates (template_name, category, language, body, status)

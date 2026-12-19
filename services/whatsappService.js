@@ -128,6 +128,56 @@ const WhatsAppService = {
       messageId: data.messages?.[0]?.id || null,
       deliveryStatus: 'sent'
     };
+  },
+
+  async fetchMessageTemplates() {
+    if (
+      env.whatsapp.mode !== 'live' ||
+      !env.whatsapp.accessToken ||
+      !env.whatsapp.businessAccountId
+    ) {
+      return { configured: false, templates: [] };
+    }
+
+    const url = `https://graph.facebook.com/v20.0/${env.whatsapp.businessAccountId}/message_templates?fields=name,status,category,language,components&limit=100`;
+    const response = await fetch(url, {
+      method: 'GET',
+      headers: {
+        Authorization: `Bearer ${env.whatsapp.accessToken}`
+      }
+    });
+
+    if (!response.ok) {
+      const errText = await response.text();
+      throw new Error(`Meta Template Sync error: ${errText}`);
+    }
+
+    const data = await response.json();
+    const statusMap = {
+      APPROVED: 'Approved',
+      PENDING: 'Pending',
+      IN_APPEAL: 'Pending',
+      REJECTED: 'Rejected',
+      DISABLED: 'Rejected',
+      PAUSED: 'Rejected'
+    };
+
+    const mapped = (Array.isArray(data?.data) ? data.data : []).map((tpl) => {
+      const bodyComp = Array.isArray(tpl.components)
+        ? tpl.components.find((c) => c.type === 'BODY')
+        : null;
+      return {
+        template_name: String(tpl.name || '').toLowerCase(),
+        category: ['UTILITY', 'MARKETING', 'AUTHENTICATION'].includes(tpl.category)
+          ? tpl.category
+          : 'UTILITY',
+        language: tpl.language || 'en_US',
+        body: bodyComp?.text || '',
+        status: statusMap[String(tpl.status || '').toUpperCase()] || 'Pending'
+      };
+    });
+
+    return { configured: true, templates: mapped };
   }
 };
 

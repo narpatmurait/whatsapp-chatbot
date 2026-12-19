@@ -550,12 +550,13 @@ describe('End-to-End Backend & Checklist Verification', () => {
     const otherDash = await apiFetch(`/api/customers/${inactiveCustomerId}/dashboard`, { token: adminToken });
     assert.equal(otherDash.data.data.services_active, 0);
 
-    // Create template
+    // Create, Duplicate 409, Edit, Meta Approval Sync & RBAC Delete for WA Templates
+    const tplName = `e2e_tpl_${Date.now()}`;
     const tpl = await apiFetch('/api/templates', {
       method: 'POST',
       token: adminToken,
       body: {
-        template_name: `e2e_tpl_${Date.now()}`,
+        template_name: tplName,
         category: 'UTILITY',
         language: 'en_US',
         body: 'Hello {{1}}'
@@ -563,6 +564,55 @@ describe('End-to-End Backend & Checklist Verification', () => {
     });
     assert.equal(tpl.status, 201);
     templateId = tpl.data.data.id;
+
+    const dupTpl = await apiFetch('/api/templates', {
+      method: 'POST',
+      token: adminToken,
+      body: { template_name: tplName, body: 'Duplicate body' }
+    });
+    assert.equal(dupTpl.status, 409);
+
+    const updTpl = await apiFetch(`/api/templates/${templateId}`, {
+      method: 'PUT',
+      token: adminToken,
+      body: {
+        template_name: tplName,
+        category: 'MARKETING',
+        language: 'en_IN',
+        body: 'Hello {{1}}, updated notice for {{2}}',
+        status: 'Pending'
+      }
+    });
+    assert.equal(updTpl.status, 200);
+    assert.equal(updTpl.data.data.status, 'Pending');
+    assert.equal(updTpl.data.data.category, 'MARKETING');
+
+    const syncMetaDemo = await apiFetch('/api/templates/sync-meta', {
+      method: 'POST',
+      token: adminToken
+    });
+    assert.equal(syncMetaDemo.status, 200);
+    assert.equal(syncMetaDemo.data.data.configured, false);
+
+    // Executive cannot create or delete templates (403 RBAC)
+    const execTplDel = await apiFetch(`/api/templates/${templateId}`, {
+      method: 'DELETE',
+      token: execToken
+    });
+    assert.equal(execTplDel.status, 403);
+
+    // Disposable template create + delete check
+    const tempTpl = await apiFetch('/api/templates', {
+      method: 'POST',
+      token: adminToken,
+      body: { template_name: `e2e_del_${Date.now()}`, body: 'Temporary template' }
+    });
+    assert.equal(tempTpl.status, 201);
+    const adminTplDel = await apiFetch(`/api/templates/${tempTpl.data.data.id}`, {
+      method: 'DELETE',
+      token: adminToken
+    });
+    assert.equal(adminTplDel.status, 200);
 
     // 1. Greeting menu
     const hi = await apiFetch('/api/chatbot/simulate', {
