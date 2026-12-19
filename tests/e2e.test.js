@@ -116,10 +116,10 @@ after(async () => {
     await db.query('DELETE FROM users WHERE id = ?', [execUserId]).catch(() => {});
   }
   await db
-    .query("DELETE FROM auth_logs WHERE actor_identifier LIKE '%e2etest%' OR actor_identifier LIKE '%91999000%'")
+    .query("DELETE FROM auth_logs WHERE actor_identifier LIKE '%e2etest%' OR actor_identifier LIKE '%91999000%' OR actor_identifier LIKE '%9199911%' OR actor_identifier LIKE '%9198700%'")
     .catch(() => {});
   await db
-    .query("DELETE FROM notifications WHERE message LIKE '%91999000%' OR title LIKE '%E2E%'")
+    .query("DELETE FROM notifications WHERE message LIKE '%91999000%' OR message LIKE '%9199911%' OR message LIKE '%9198700%' OR title LIKE '%E2E%' OR message LIKE '%E2E%'")
     .catch(() => {});
 
   if (server) {
@@ -701,13 +701,75 @@ describe('End-to-End Backend & Checklist Verification', () => {
     });
     assert.equal(srvChange.status, 200);
 
+    // Send Alert (Admin) + Compliance Reminder (Customer) + Mark read single & all + Team tab
+    const sendAlert = await apiFetch('/api/notifications', {
+      method: 'POST',
+      token: adminToken,
+      body: {
+        recipient_type: 'admin',
+        event_type: 'GENERAL_ALERT',
+        title: 'E2E Advisory Alert',
+        message: 'E2E compliance notice verification'
+      }
+    });
+    assert.equal(sendAlert.status, 201);
+    const alertId = sendAlert.data.data.id;
+
+    const sendReminder = await apiFetch('/api/notifications/compliance-reminder', {
+      method: 'POST',
+      token: adminToken,
+      body: {
+        customer_id: customerId,
+        title: 'E2E GST Filing Reminder',
+        message: 'Submit GSTR-1 invoices for E2E verification.'
+      }
+    });
+    assert.equal(sendReminder.status, 201);
+
+    const markOne = await apiFetch(`/api/notifications/${alertId}/read`, {
+      method: 'PATCH',
+      token: adminToken
+    });
+    assert.equal(markOne.status, 200);
+
+    // Snapshot pre-existing unread IDs so read-all check never mutates live DB unread badges
+    const [unreadBefore] = await db.query('SELECT id FROM notifications WHERE is_read = FALSE');
+    const markAll = await apiFetch('/api/notifications/read-all', {
+      method: 'PATCH',
+      token: adminToken
+    });
+    assert.equal(markAll.status, 200);
+    if (unreadBefore.length > 0) {
+      const restoreIds = unreadBefore.map((r) => r.id);
+      const ph = restoreIds.map(() => '?').join(', ');
+      await db.query(`UPDATE notifications SET is_read = FALSE WHERE id IN (${ph})`, restoreIds);
+    }
+
     const activity = await apiFetch(`/api/customers/${customerId}/activity`, { token: adminToken });
     assert.equal(activity.status, 200);
     assert.ok(activity.data.data.length >= 3);
 
+    // Auth Logs & Team tab APIs
     const logs = await apiFetch('/api/auth/logs', { token: adminToken });
     assert.equal(logs.status, 200);
     assert.ok(logs.data.data.length >= 1);
+
+    const teamList = await apiFetch('/api/auth/users', { token: adminToken });
+    assert.equal(teamList.status, 200);
+    assert.ok(teamList.data.data.some((u) => u.id === execUserId));
+
+    const toggleExec = await apiFetch(`/api/auth/users/${execUserId}`, {
+      method: 'PATCH',
+      token: adminToken,
+      body: { status: 'Inactive' }
+    });
+    assert.equal(toggleExec.status, 200);
+    assert.equal(toggleExec.data.data.status, 'Inactive');
+    await apiFetch(`/api/auth/users/${execUserId}`, {
+      method: 'PATCH',
+      token: adminToken,
+      body: { status: 'Active' }
+    });
 
     // OTP attempt lockout check (5 wrong tries invalidate the OTP)
     const testMobile = `91999000${String(Date.now()).slice(-4)}`;
@@ -908,7 +970,8 @@ describe('End-to-End Backend & Checklist Verification', () => {
     assert.equal(unreg.status, 200);
     assert.equal(unreg.data.data.authenticated, false);
     assert.ok(unreg.data.data.reply.toLowerCase().includes('not registered'));
-    await db.query('DELETE FROM conversations WHERE whatsapp_number = ?', [unregisteredMobile]).catch(() => {});
+    await db.query("DELETE FROM conversations WHERE whatsapp_number LIKE '%9199911%'").catch(() => {});
+    await db.query("DELETE FROM notifications WHERE message LIKE '%9199911%'").catch(() => {});
 
     // Create active customer for routing, category labels, handover resolve & CSAT
     const custRes = await apiFetch('/api/customers', {
